@@ -17,7 +17,7 @@ In the app window, use the **Game** selector (F1 / ACC / Manual buttons) to swit
 
 ## Install on Windows (recommended)
 
-Download **`TapoRaceLED-Setup-0.2.0-beta.exe`** from the [latest release](https://github.com/8k-dev/tapo-race-led/releases) and run it.
+Download **`TapoRaceLED-Setup-0.2.1-beta.exe`** from the [latest release](https://github.com/8k-dev/tapo-race-led/releases) and run it.
 
 - Per-user install (no admin required), with Start Menu shortcut and optional desktop shortcut.
 - The installer asks for your Tapo email, password, L900 IP, and brightness, then writes `config.json` next to the app.

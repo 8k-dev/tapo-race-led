@@ -625,28 +625,286 @@ def _acc_flag_to_flag(value: int) -> str:
     return mapping.get(value, Flag.NONE)
 
 
+# ACC shared-memory layouts (packed to 4 bytes, matching the game's headers).
+# IMPORTANT: the flag lives at byte 1224 in SPageFileGraphic (the old code read
+# 1152, which is inside the carID array -> garbage/no flags).  The mapping sizes
+# below (800 / 1588 bytes) are the exact sizes ACC creates.
+
+
+def _acc_mapping_exists(name: str) -> bool:
+    """Return True if a Windows named file mapping exists (without creating one)."""
+    try:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        k32.OpenFileMappingW.restype = ctypes.c_void_p
+        k32.OpenFileMappingW.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_wchar_p]
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = k32.OpenFileMappingW(0x0004, 0, name)  # FILE_MAP_READ
+        if handle:
+            k32.CloseHandle(handle)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _build_acc_physics_struct():
+    import ctypes
+    from ctypes import c_int32, c_float
+
+    class SPageFilePhysics(ctypes.LittleEndianStructure):
+        _pack_ = 4
+        _fields_ = [
+            ("packetId", c_int32),
+            ("gas", c_float),
+            ("brake", c_float),
+            ("fuel", c_float),
+            ("gear", c_int32),
+            ("rpms", c_int32),
+            ("steerAngle", c_float),
+            ("speedKmh", c_float),
+            ("velocity", c_float * 3),
+            ("accG", c_float * 3),
+            ("wheelSlip", c_float * 4),
+            ("wheelLoad", c_float * 4),
+            ("wheelsPressure", c_float * 4),
+            ("wheelAngularSpeed", c_float * 4),
+            ("tyreWear", c_float * 4),
+            ("tyreDirtyLevel", c_float * 4),
+            ("tyreCoreTemperature", c_float * 4),
+            ("camberRAD", c_float * 4),
+            ("suspensionTravel", c_float * 4),
+            ("drs", c_int32),
+            ("tc", c_float),
+            ("heading", c_float),
+            ("pitch", c_float),
+            ("roll", c_float),
+            ("cgHeight", c_float),
+            ("carDamage", c_float * 5),
+            ("numberOfTyresOut", c_int32),
+            ("pitLimiterOn", c_int32),
+            ("abs", c_float),
+            ("kersCharge", c_float),
+            ("kersInput", c_float),
+            ("autoShifterOn", c_int32),
+            ("rideHeight", c_float * 2),
+            ("turboBoost", c_float),
+            ("ballast", c_float),
+            ("airDensity", c_float),
+        ]
+
+    return SPageFilePhysics
+
+
+def _build_acc_graphic_struct():
+    import ctypes
+    from ctypes import c_int32, c_float, c_wchar
+
+    class SPageFileGraphic(ctypes.LittleEndianStructure):
+        _pack_ = 4
+        _fields_ = [
+            ("packetId", c_int32),
+            ("status", c_int32),
+            ("session", c_int32),
+            ("currentTime", c_wchar * 15),
+            ("lastTime", c_wchar * 15),
+            ("bestTime", c_wchar * 15),
+            ("split", c_wchar * 15),
+            ("completedLaps", c_int32),
+            ("position", c_int32),
+            ("iCurrentTime", c_int32),
+            ("iLastTime", c_int32),
+            ("iBestTime", c_int32),
+            ("sessionTimeLeft", c_float),
+            ("distanceTraveled", c_float),
+            ("isInPit", c_int32),
+            ("currentSectorIndex", c_int32),
+            ("lastSectorTime", c_int32),
+            ("numberOfLaps", c_int32),
+            ("tyreCompound", c_wchar * 33),
+            ("replayTimeMultiplier", c_float),
+            ("normalizedCarPosition", c_float),
+            ("activeCars", c_int32),
+            ("carCoordinates", c_float * 3 * 60),
+            ("carID", c_int32 * 60),
+            ("playerCarID", c_int32),
+            ("penaltyTime", c_float),
+            ("flag", c_int32),                 # byte offset 1224
+            ("penalty", c_int32),
+            ("idealLineOn", c_int32),
+            ("isInPitLane", c_int32),          # byte offset 1236
+            ("surfaceGrip", c_float),
+            ("mandatoryPitDone", c_int32),
+            ("windSpeed", c_float),
+            ("windDirection", c_float),
+            ("isSetupMenuVisible", c_int32),
+            ("mainDisplayIndex", c_int32),
+            ("secondaryDisplayIndex", c_int32),
+            ("TC", c_int32),
+            ("TCCut", c_int32),
+            ("EngineMap", c_int32),
+            ("ABS", c_int32),
+            ("fuelXLap", c_int32),
+            ("rainLights", c_int32),
+            ("flashingLights", c_int32),
+            ("lightsStage", c_int32),
+            ("exhaustTemperature", c_float),
+            ("wiperLV", c_int32),
+            ("DriverStintTotalTimeLeft", c_int32),
+            ("DriverStintTimeLeft", c_int32),
+            ("rainTyres", c_int32),
+            ("sessionIndex", c_int32),
+            ("usedFuel", c_float),
+            ("deltaLapTime", c_wchar * 15),
+            ("iDeltaLapTime", c_int32),
+            ("estimatedLapTime", c_wchar * 15),
+            ("iEstimatedLapTime", c_int32),
+            ("isDeltaPositive", c_int32),
+            ("iSplit", c_int32),
+            ("isValidLap", c_int32),
+            ("fuelEstimatedLaps", c_float),
+            ("trackStatus", c_wchar * 33),
+            ("missingMandatoryPits", c_int32),
+            ("Clock", c_float),
+            ("directionLightsLeft", c_int32),
+            ("directionLightsRight", c_int32),
+            ("GlobalYellow", c_int32),
+            ("GlobalYellow1", c_int32),
+            ("GlobalYellow2", c_int32),
+            ("GlobalYellow3", c_int32),
+            ("GlobalWhite", c_int32),
+            ("GlobalGreen", c_int32),
+            ("GlobalChequered", c_int32),
+            ("GlobalRed", c_int32),
+            ("mfdTyreSet", c_int32),
+            ("mfdFuelToAdd", c_float),
+            ("mfdTyrePressureLF", c_float),
+            ("mfdTyrePressureRF", c_float),
+            ("mfdTyrePressureLR", c_float),
+            ("mfdTyrePressureRR", c_float),
+            ("trackGripStatus", c_int32),
+            ("rainIntensity", c_int32),
+            ("rainIntensityIn10min", c_int32),
+            ("rainIntensityIn30min", c_int32),
+            ("currentTyreSet", c_int32),
+            ("strategyTyreSet", c_int32),
+            ("gapAhead", c_int32),
+            ("gapBehind", c_int32),
+        ]
+
+    return SPageFileGraphic
+
+
+_ACC_PHYSICS_STRUCT = None
+_ACC_GRAPHIC_STRUCT = None
+
+
+def _acc_physics_struct():
+    global _ACC_PHYSICS_STRUCT
+    if _ACC_PHYSICS_STRUCT is None:
+        _ACC_PHYSICS_STRUCT = _build_acc_physics_struct()
+    return _ACC_PHYSICS_STRUCT
+
+
+def _acc_graphic_struct():
+    global _ACC_GRAPHIC_STRUCT
+    if _ACC_GRAPHIC_STRUCT is None:
+        _ACC_GRAPHIC_STRUCT = _build_acc_graphic_struct()
+    return _ACC_GRAPHIC_STRUCT
+
+
+def _acc_track_status_to_flag(text: str) -> Optional[str]:
+    mapping = {
+        "GREEN": Flag.GREEN,
+        "YELLOW": Flag.YELLOW,
+        "YELLOW1": Flag.YELLOW,
+        "YELLOW2": Flag.YELLOW,
+        "YELLOW3": Flag.YELLOW,
+        "SC": Flag.SC,
+        "SAFETY CAR": Flag.SC,
+        "SAFETY_CAR": Flag.SC,
+        "VSC": Flag.VSC,
+        "VIRTUAL SAFETY CAR": Flag.VSC,
+        "FCY": Flag.YELLOW,
+        "RED": Flag.RED,
+        "WHITE": Flag.WHITE,
+        "CHEQUERED": Flag.CHECKERED,
+        "CHECKERED": Flag.CHECKERED,
+        "BLACK": Flag.BLACK,
+        "ORANGE": Flag.YELLOW,
+        "NONE": Flag.NONE,
+    }
+    return mapping.get(text.strip().upper())
+
+
+def _acc_resolve_flag(gfx: dict) -> str:
+    """Combine ACC's per-car flag, track status string and global flags."""
+    status_flag = _acc_track_status_to_flag(gfx.get("track_status", "")) or Flag.NONE
+
+    # Global (session-wide) flags always win.
+    if gfx.get("global_red"):
+        return Flag.RED
+    if gfx.get("global_chequered"):
+        return Flag.CHECKERED
+    if (gfx.get("global_yellow") or gfx.get("global_yellow1")
+            or gfx.get("global_yellow2") or gfx.get("global_yellow3")):
+        return Flag.YELLOW
+    if gfx.get("global_white"):
+        return Flag.WHITE
+
+    # Safety car / VSC from the track status string.
+    if status_flag in (Flag.SC, Flag.VSC):
+        return status_flag
+
+    # Per-car flag (blue, yellow, black, white, checkered, penalty, green...).
+    car_flag = _acc_flag_to_flag(gfx.get("flag", 0))
+    if car_flag != Flag.NONE:
+        return car_flag
+
+    if status_flag != Flag.NONE:
+        return status_flag
+    if gfx.get("global_green"):
+        return Flag.GREEN
+    return Flag.NONE
+
+
 class ACCTelemetrySource:
     """
     Reads ACC shared memory on Windows.
-    Best-effort mapping: reads pit limiter from physics and flag from graphics.
+
+    Mapping sizes are exact: physics = 800 bytes, graphics = 1588 bytes.
+    See _build_acc_graphic_struct() for the real field offsets.
     """
+
+    PHYSICS_MAP_NAME = "Local\\acpmf_physics"
+    GRAPHICS_MAP_NAME = "Local\\acpmf_graphics"
+    PHYSICS_MAP_SIZE = 800
+    GRAPHICS_MAP_SIZE = 1588
 
     def __init__(self):
         self.state = RaceState()
         self._physics_mm = None
         self._graphics_mm = None
         self._last_ok = 0.0
+        self._last_flag_log: Optional[tuple] = None
+        self._next_open_attempt = 0.0
 
     def _open_maps(self):
         import mmap
-        if self._physics_mm is None:
+        now = time.monotonic()
+        if self._physics_mm is not None and self._graphics_mm is not None:
+            return
+        if now < self._next_open_attempt:
+            return
+        self._next_open_attempt = now + 0.5
+        if self._physics_mm is None and _acc_mapping_exists(self.PHYSICS_MAP_NAME):
             try:
-                self._physics_mm = mmap.mmap(-1, 2048, tagname="Local\\acpmf_physics")
+                self._physics_mm = mmap.mmap(-1, self.PHYSICS_MAP_SIZE, tagname=self.PHYSICS_MAP_NAME)
             except Exception:
                 self._physics_mm = None
-        if self._graphics_mm is None:
+        if self._graphics_mm is None and _acc_mapping_exists(self.GRAPHICS_MAP_NAME):
             try:
-                self._graphics_mm = mmap.mmap(-1, 4096, tagname="Local\\acpmf_graphics")
+                self._graphics_mm = mmap.mmap(-1, self.GRAPHICS_MAP_SIZE, tagname=self.GRAPHICS_MAP_NAME)
             except Exception:
                 self._graphics_mm = None
 
@@ -661,62 +919,20 @@ class ACCTelemetrySource:
                 setattr(self, attr, None)
 
     def _read_physics(self) -> Optional[dict]:
-        """Read key physics fields using a stable prefix layout (AC/ACC compatible)."""
         try:
             import ctypes
-            from ctypes import c_int32, c_float
-
-            class SPageFilePhysics(ctypes.Structure):
-                _pack_ = 4
-                _fields_ = [
-                    ("packetId", c_int32),
-                    ("gas", c_float),
-                    ("brake", c_float),
-                    ("fuel", c_float),
-                    ("gear", c_int32),
-                    ("rpms", c_int32),
-                    ("steerAngle", c_float),
-                    ("speedKmh", c_float),
-                    ("velocity", c_float * 3),
-                    ("accG", c_float * 3),
-                    ("wheelSlip", c_float * 4),
-                    ("wheelLoad", c_float * 4),
-                    ("wheelsPressure", c_float * 4),
-                    ("wheelAngularSpeed", c_float * 4),
-                    ("tyreWear", c_float * 4),
-                    ("tyreDirtyLevel", c_float * 4),
-                    ("tyreCoreTemperature", c_float * 4),
-                    ("camberRAD", c_float * 4),
-                    ("suspensionTravel", c_float * 4),
-                    ("drs", c_float),
-                    ("tc", c_float),
-                    ("heading", c_float),
-                    ("pitch", c_float),
-                    ("roll", c_float),
-                    ("cgHeight", c_float),
-                    ("carDamage", c_float * 5),
-                    ("numberOfTyresOut", c_int32),
-                    ("pitLimiterOn", c_int32),
-                    ("abs", c_float),
-                    ("kersCharge", c_float),
-                    ("kersInput", c_float),
-                    ("autoShifterOn", c_int32),
-                    ("rideHeight", c_float * 2),
-                    ("turboBoost", c_float),
-                    ("ballast", c_float),
-                    ("airDensity", c_float),
-                ]
-
             self._open_maps()
             if self._physics_mm is None:
                 return None
+            struct_cls = _acc_physics_struct()
+            size = ctypes.sizeof(struct_cls)
             self._physics_mm.seek(0)
-            raw = self._physics_mm.read(ctypes.sizeof(SPageFilePhysics))
-            if len(raw) < ctypes.sizeof(SPageFilePhysics):
+            raw = self._physics_mm.read(size)
+            if len(raw) < size:
                 return None
-            buf = SPageFilePhysics.from_buffer_copy(raw)
+            buf = struct_cls.from_buffer_copy(raw)
             return {
-                "packetId": buf.packetId,
+                "packetId": int(buf.packetId),
                 "pitLimiterOn": int(buf.pitLimiterOn),
                 "speedKmh": float(buf.speedKmh),
                 "gear": int(buf.gear),
@@ -725,83 +941,39 @@ class ACCTelemetrySource:
             return None
 
     def _read_graphics(self) -> Optional[dict]:
-        """
-        Read key graphics fields. Uses a partial struct for the stable prefix,
-        then reads flag from known ACC offset as a fallback.
-        """
         try:
             import ctypes
-            from ctypes import c_int32, c_float, c_wchar
-
-            class SPageFileGraphicPrefix(ctypes.Structure):
-                _pack_ = 4
-                _fields_ = [
-                    ("packetId", c_int32),
-                    ("status", c_int32),       # AC_STATUS: 0=off,1=replay,2=live,3=pause
-                    ("session", c_int32),
-                    ("currentTime", c_wchar * 15),
-                    ("lastTime", c_wchar * 15),
-                    ("bestTime", c_wchar * 15),
-                    ("split", c_wchar * 15),
-                    ("completedLaps", c_int32),
-                    ("position", c_int32),
-                    ("iCurrentTime", c_int32),
-                    ("iLastTime", c_int32),
-                    ("iBestTime", c_int32),
-                    ("sessionTimeLeft", c_float),
-                    ("distanceTraveled", c_float),
-                    ("isInPit", c_int32),
-                    ("isInPitLane", c_int32),
-                    ("currentTyreCompound", c_int32),
-                    ("bagSize", c_int32),
-                ]
-
             self._open_maps()
             if self._graphics_mm is None:
                 return None
+            struct_cls = _acc_graphic_struct()
+            size = ctypes.sizeof(struct_cls)
             self._graphics_mm.seek(0)
-            # Read a generous chunk
-            raw = self._graphics_mm.read(4096)
-            if len(raw) < ctypes.sizeof(SPageFileGraphicPrefix):
+            raw = self._graphics_mm.read(size)
+            if len(raw) < size:
                 return None
-            prefix = SPageFileGraphicPrefix.from_buffer_copy(raw[:ctypes.sizeof(SPageFileGraphicPrefix)])
+            buf = struct_cls.from_buffer_copy(raw)
 
-            # Try to extract flag. In ACC graphics struct (common layout), flag is at offset
-            # after carCoordinates[60*3] floats + carID[60] ints + playerCarID + penaltyTime.
-            # Compute that offset based on the known layout.
-            # prefix size is 4*... let's compute manually:
-            # ints: packetId,status,session,completedLaps,position,iCurrentTime,iLastTime,iBestTime,isInPit,isInPitLane,currentTyreCompound,bagSize = 12 ints = 48 bytes
-            # wchar[15]*4 = 4*15*2 = 120 bytes
-            # floats: sessionTimeLeft,distanceTraveled = 2*4 = 8 bytes
-            # total prefix = 176 bytes. Yes matches our struct.
-            base = ctypes.sizeof(SPageFileGraphicPrefix)  # 176
-            # normalizedCarPosition (float) + activeCars (int)
-            offset = base + 4 + 4  # 184
-            # carCoordinates: 60 * 3 * 4 = 720 bytes
-            offset += 60 * 3 * 4  # 904
-            # carID: 60 * 4 = 240 bytes
-            offset += 60 * 4  # 1144
-            # playerCarID (int32)
-            offset += 4  # 1148
-            # penaltyTime (float)
-            offset += 4  # 1152
-            # flag (int32)
-            flag_offset = offset  # 1152
-
-            flag_val = 0
-            if len(raw) >= flag_offset + 4:
-                flag_val = struct.unpack_from('<i', raw, flag_offset)[0]
-                # sanity check: ACC flag values are 0-8
-                if flag_val < 0 or flag_val > 10:
-                    flag_val = 0
+            flag_val = int(buf.flag)
+            if flag_val < 0 or flag_val > 8:
+                flag_val = 0
 
             return {
-                "packetId": prefix.packetId,
-                "status": prefix.status,
-                "session": prefix.session,
-                "isInPit": int(prefix.isInPit),
-                "isInPitLane": int(prefix.isInPitLane),
-                "flag": int(flag_val),
+                "packetId": int(buf.packetId),
+                "status": int(buf.status),
+                "session": int(buf.session),
+                "isInPit": int(buf.isInPit),
+                "isInPitLane": int(buf.isInPitLane),
+                "flag": flag_val,
+                "track_status": str(buf.trackStatus).split("\x00", 1)[0],
+                "global_yellow": int(buf.GlobalYellow),
+                "global_yellow1": int(buf.GlobalYellow1),
+                "global_yellow2": int(buf.GlobalYellow2),
+                "global_yellow3": int(buf.GlobalYellow3),
+                "global_white": int(buf.GlobalWhite),
+                "global_green": int(buf.GlobalGreen),
+                "global_chequered": int(buf.GlobalChequered),
+                "global_red": int(buf.GlobalRed),
             }
         except Exception:
             return None
@@ -812,40 +984,52 @@ class ACCTelemetrySource:
 
         if phys is None and gfx is None:
             # No shared memory available
-            if self._last_ok and (time.monotonic() - self._last_ok) > 5.0:
+            if self._last_ok and (time.monotonic() - self._last_ok) > 2.0:
                 self.state.game_active = False
                 self.state.pit_limiter = False
                 self.state.flag = Flag.NONE
+                self.state.in_pit_lane = False
             return
 
         self._last_ok = time.monotonic()
-        self.state.game_active = True
 
-        if phys:
-            self.state.pit_limiter = phys.get("pitLimiterOn", 0) == 1
-
-        if gfx:
+        if gfx is not None:
             status = gfx.get("status", 0)
-            # AC_STATUS: 0=OFF,1=REPLAY,2=LIVE,3=PAUSE
+            # ACC_STATUS: 0=OFF, 1=REPLAY, 2=LIVE, 3=PAUSE
             self.state.game_active = status in (2, 3)
-            self.state.in_pit_lane = gfx.get("isInPitLane", 0) == 1
-            flag = gfx.get("flag", 0)
-            self.state.flag = _acc_flag_to_flag(flag)
-
-            # ACC doesn't expose SC/VSC as "flag" the same way; Global flags exist later in struct.
-            # We can also try to read global yellow/red/white/green flags from known offsets.
-            # For now, the main per-car flag covers blue/yellow/white/penalty/green.
-            if status == 0:
-                self.state.game_active = False
+            if not self.state.game_active:
                 self.state.pit_limiter = False
                 self.state.flag = Flag.NONE
+                self.state.in_pit_lane = False
+                return
+
+            self.state.in_pit_lane = gfx.get("isInPitLane", 0) == 1
+            self.state.flag = _acc_resolve_flag(gfx)
+
+            key = (gfx.get("flag"), gfx.get("track_status"), gfx.get("global_red"),
+                   gfx.get("global_yellow"), gfx.get("global_green"),
+                   gfx.get("global_chequered"), gfx.get("global_white"))
+            if key != self._last_flag_log:
+                self._last_flag_log = key
+                print(f"[ACC] raw flag={gfx.get('flag')} trackStatus={gfx.get('track_status')!r} "
+                      f"global(y={gfx.get('global_yellow')} w={gfx.get('global_white')} "
+                      f"g={gfx.get('global_green')} c={gfx.get('global_chequered')} r={gfx.get('global_red')}) "
+                      f"-> {self.state.flag}")
+        elif phys is not None:
+            self.state.game_active = True
+
+        if phys is not None:
+            self.state.pit_limiter = phys.get("pitLimiterOn", 0) == 1
 
     async def run(self, stop_event: asyncio.Event):
         print("[ACC] Reading ACC shared memory (Local\\acpmf_physics / acpmf_graphics)")
         print("[ACC] Make sure Assetto Corsa Competizione is running.")
         last_log = 0.0
         while not stop_event.is_set():
-            self.poll_once()
+            try:
+                self.poll_once()
+            except Exception as e:
+                print(f"[ACC] poll error: {e}")
             now = time.monotonic()
             if now - last_log > 5.0:
                 last_log = now
