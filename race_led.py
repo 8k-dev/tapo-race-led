@@ -1542,6 +1542,32 @@ def run_gui(args):
     root.minsize(600, 680)
     root.configure(bg=BG)
 
+    # Prefer the modern Windows 11 variable fonts when available
+    display_font = FONT
+    try:
+        from tkinter import font as tkfont
+        families = set(tkfont.families(root))
+        if "Segoe UI Variable Text" in families:
+            FONT = "Segoe UI Variable Text"
+        if "Segoe UI Variable Display" in families:
+            display_font = "Segoe UI Variable Display"
+        else:
+            display_font = FONT
+    except Exception:
+        display_font = FONT
+
+    # Dark native title bar on Windows 10/11
+    try:
+        import ctypes
+        root.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
+        enabled = ctypes.c_int(1)
+        for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (new/old builds)
+            if ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(enabled), ctypes.sizeof(enabled)) == 0:
+                break
+    except Exception:
+        pass
+
     def _asset_path(name: str) -> Path:
         base = getattr(sys, "_MEIPASS", None)
         if base:
@@ -1636,7 +1662,7 @@ def run_gui(args):
 
     brand = tk.Frame(header, bg=BG)
     brand.pack(side="left")
-    tk.Label(brand, text="TAPO RACE LED", font=(FONT, 17, "bold"), bg=BG, fg=TEXT).pack(anchor="w")
+    tk.Label(brand, text="TAPO RACE LED", font=(display_font, 17, "bold"), bg=BG, fg=TEXT).pack(anchor="w")
     tk.Label(brand, text="Tapo L900 · live race flags", font=(FONT, 9), bg=BG, fg=MUTED).pack(anchor="w", pady=(2, 0))
 
     status_var = tk.StringVar(value="Starting...")
@@ -1644,53 +1670,67 @@ def run_gui(args):
     conn_pill = tk.Label(header, textvariable=conn_var, font=(FONT, 9, "bold"), bg=SURFACE, fg=AMBER, padx=12, pady=7)
     conn_pill.pack(side="right", pady=(6, 0))
 
-    # Game / telemetry selector
+    # Game / telemetry selector (segmented control)
     game = make_card()
     card_title(game, "GAME").pack(anchor="w")
     tk.Label(game, text="Telemetry source", font=(FONT, 13, "bold"), bg=SURFACE, fg=TEXT).pack(anchor="w", pady=(2, 8))
 
-    mode_var = tk.StringVar(value=str(args.mode).lower())
-    mode_options = [
-        ("F1 (UDP telemetry)", "f1"),
-        ("ACC (shared memory)", "acc"),
-        ("Manual control", "manual"),
-    ]
-    label_to_mode = {label: value for label, value in mode_options}
-    mode_to_label = {value: label for label, value in mode_options}
-
-    mode_combo = ttk.Combobox(
-        game,
-        textvariable=mode_var,
-        state="readonly",
-        values=[label for label, _ in mode_options],
-        font=(FONT, 11),
-    )
-    mode_combo.set(mode_to_label.get(mode_var.get(), mode_to_label["manual"]))
-    mode_combo.pack(fill="x", ipady=4)
-
-    mode_hint_var = tk.StringVar(value="")
     initial_mode = str(args.mode).lower()
-    mode_hint_var.set({
-        "f1": "Listening for F1 UDP telemetry on port 20777",
-        "acc": "Reading ACC shared memory on this PC",
-        "manual": "No telemetry — control the LED from this window",
-    }.get(initial_mode, "No telemetry — control the LED from this window"))
-    tk.Label(game, textvariable=mode_hint_var, font=(FONT, 9), bg=SURFACE, fg=MUTED).pack(anchor="w", pady=(8, 0))
+    if initial_mode not in ("f1", "acc", "manual"):
+        initial_mode = "manual"
+    holder["desired_mode"] = initial_mode
 
-    def on_mode_change(*_):
-        selected = mode_var.get()
-        desired = label_to_mode.get(selected, selected).lower()
+    mode_hints = {
+        "f1": "F1 UDP telemetry  -  port 20777",
+        "acc": "ACC shared memory  -  same PC as the game",
+        "manual": "No telemetry  -  control everything from this window",
+    }
+    mode_hint_var = tk.StringVar(value=mode_hints[initial_mode])
+
+    segment_row = tk.Frame(game, bg=SURFACE)
+    segment_row.pack(fill="x")
+
+    game_modes = [("f1", "F1"), ("acc", "ACC"), ("manual", "Manual")]
+    segment_buttons = {}
+
+    def paint_segments(active):
+        for key, btn in segment_buttons.items():
+            if key == active:
+                btn.configure(bg=ACCENT, fg="#ffffff", activebackground=ACCENT_HOVER, activeforeground="#ffffff")
+            else:
+                btn.configure(bg=SURFACE_2, fg=TEXT, activebackground=BORDER, activeforeground=TEXT)
+
+    def on_mode_change(desired):
         if desired not in ("f1", "acc", "manual"):
             desired = "manual"
         holder["desired_mode"] = desired
-        mode_hint_var.set({
-            "f1": "Listening for F1 UDP telemetry on port 20777",
-            "acc": "Reading ACC shared memory on this PC",
-            "manual": "No telemetry — control the LED from this window",
-        }.get(desired, ""))
+        paint_segments(desired)
+        mode_hint_var.set(mode_hints[desired])
         status_var.set(f"Switching to {desired.upper()}...")
 
-    mode_combo.bind("<<ComboboxSelected>>", on_mode_change)
+    for key, label in game_modes:
+        b = tk.Button(
+            segment_row,
+            text=label,
+            command=lambda k=key: on_mode_change(k),
+            bg=SURFACE_2,
+            fg=TEXT,
+            activebackground=BORDER,
+            activeforeground=TEXT,
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+            cursor="hand2",
+            font=(FONT, 10, "bold"),
+            padx=10,
+            pady=10,
+        )
+        b.pack(side="left", expand=True, fill="x", padx=(0 if key == "f1" else 6, 0))
+        segment_buttons[key] = b
+
+    paint_segments(initial_mode)
+
+    tk.Label(game, textvariable=mode_hint_var, font=(FONT, 9), bg=SURFACE, fg=MUTED).pack(anchor="w", pady=(8, 0))
 
     # Brightness
     bright = make_card()

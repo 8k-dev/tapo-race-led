@@ -13,9 +13,17 @@ It reacts in real time to:
 - `acc` — Assetto Corsa Competizione shared memory (Windows)
 - `manual` — control flags/pit limiter from the app window
 
-In the app window, use the **Game** selector to switch between F1, ACC, and Manual while it is running. The change takes effect immediately.
+In the app window, use the **Game** selector (F1 / ACC / Manual buttons) to switch while it is running. The change takes effect immediately.
 
-## 1) Setup
+## Install on Windows (recommended)
+
+Download **`TapoRaceLED-Setup-0.2.0-beta.exe`** from the [latest release](https://github.com/8k-dev/tapo-race-led/releases) and run it.
+
+- Per-user install (no admin required), with Start Menu shortcut and optional desktop shortcut.
+- The installer asks for your Tapo email, password, L900 IP, and brightness, then writes `config.json` next to the app.
+- Uninstall from Windows Settings > Apps like any normal application.
+
+## 1) Setup (from source)
 
 ### Install Python dependency
 ```powershell
@@ -42,7 +50,7 @@ python race_led.py --mode manual --dry-run
 ```powershell
 python race_led.py
 ```
-Then choose **F1**, **ACC**, or **Manual** in the **Game** dropdown. You can switch games at any time without restarting.
+Then choose **F1**, **ACC**, or **Manual** in the **Game** selector. You can switch games at any time without restarting.
 
 ### F1 (F1 23 / F1 24 / F1 25)
 1. In F1 game settings: **Settings > Telemetry Settings**
@@ -106,7 +114,10 @@ This is handy for testing, or for games without telemetry support.
 
 ## Files
 
-- `race_led.py` — main script
+- `race_led.py` — main script / GUI
+- `installer.iss` — Inno Setup script that builds the Windows installer
+- `TapoRaceLED.spec` — PyInstaller spec (on-dir build with `_internal` folder)
+- `app.ico` — application icon
 - `config.example.json` — config template
-- `config.json` — your local config (create this)
+- `config.json` — your local config (create this, ignored by git)
 - `requirements.txt` — Python dependency (`tapo`)
