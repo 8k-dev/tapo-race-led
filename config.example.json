@@ -1,0 +1,12 @@
+{
+  "backend": "tapo-rest",
+  "tapo_rest_url": "http://localhost:8000",
+  "tapo_rest_api_key": "YOUR_TAPO_REST_API_KEY",
+  "tapo_rest_device": "sim-rig-led",
+  "tapo_rest_config_path": "C:/Users/User/Downloads/tapo-rest-x86_64-pc-windows-gnu/devices.json",
+  "brightness": 100,
+
+  "tapo_email": "your-tapo-account@example.com",
+  "tapo_password": "your-tapo-password",
+  "tapo_device_ip": "192.168.1.50"
+}
