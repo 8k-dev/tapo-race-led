@@ -1,5 +1,5 @@
 #define AppName "Tapo Race LED"
-#define AppVersion "0.2.2-beta"
+#define AppVersion "0.2.3-beta"
 #define AppPublisher "8k-dev"
 #define AppExeName "TapoRaceLED.exe"
 

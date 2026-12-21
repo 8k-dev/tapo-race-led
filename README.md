@@ -9,15 +9,18 @@ It reacts in real time to:
 
 ## Supported modes
 
-- `f1`  — F1 23/24/25 (Codemasters/EA) UDP telemetry
+- `f1` — F1 23/24/25 (Codemasters/EA) UDP telemetry
 - `acc` — Assetto Corsa Competizione shared memory (Windows)
+- `ac` — Assetto Corsa (original) shared memory (Windows)
+- `iracing` — iRacing shared memory (Windows)
+- `ams2` — Automobilista 2 / Project CARS 2 UDP telemetry (port 5606)
 - `manual` — control flags/pit limiter from the app window
 
-In the app window, use the **Game** selector (F1 / ACC / Manual buttons) to switch while it is running. The change takes effect immediately.
+In the app window, use the **Telemetry source** selector (F1 / ACC / AC / iRacing / AMS2-PC2 / Manual) to switch while it is running. The change takes effect immediately.
 
 ## Install on Windows (recommended)
 
-Download **`TapoRaceLED-Setup-0.2.2-beta.exe`** from the [latest release](https://github.com/8k-dev/tapo-race-led/releases) and run it.
+Download **`TapoRaceLED-Setup-0.2.3-beta.exe`** from the [latest release](https://github.com/8k-dev/tapo-race-led/releases) and run it.
 
 - Per-user install (no admin required), with Start Menu shortcut and optional desktop shortcut.
 - The installer asks for your Tapo email, password, L900 IP, and brightness, then writes `config.json` next to the app.
@@ -50,7 +53,7 @@ python race_led.py --mode manual --dry-run
 ```powershell
 python race_led.py
 ```
-Then choose **F1**, **ACC**, or **Manual** in the **Game** selector. You can switch games at any time without restarting.
+Then choose **F1**, **ACC**, **AC**, **iRacing**, **AMS2 / PC2**, or **Manual** in the **Telemetry source** selector. You can switch games at any time without restarting.
 
 ### F1 (F1 23 / F1 24 / F1 25)
 1. In F1 game settings: **Settings > Telemetry Settings**
@@ -72,6 +75,33 @@ python race_led.py --mode acc
 ```
 
 ACC shared memory is read from Windows shared memory (`acpmf_physics` / `acpmf_graphics`), so this must run on the same PC as ACC.
+
+### Assetto Corsa (original)
+1. Start Assetto Corsa and enter a session.
+2. Choose **AC** in the app or run:
+```powershell
+python race_led.py --mode ac
+```
+Reads Assetto Corsa shared memory (`Local\acpmf_physics` / `Local\acpmf_graphics`) on the same PC, including flags (blue/yellow/black/white/checkered/penalty) and the pit limiter.
+
+### iRacing
+1. Start iRacing and get into the car / on track.
+2. Choose **iRacing** in the app or run:
+```powershell
+python race_led.py --mode iracing
+```
+Reads iRacing's live shared memory (`Local\IRSDKMemMapFileName`) on the same PC: SessionFlags (green, yellow, red, blue, white, black/DQ, checkered, full-course caution) and the pit speed limiter.
+
+### Automobilista 2 / Project CARS 2
+1. In the game: **Options > System**
+   - UDP Protocol Version: **Project CARS 2**
+   - UDP Frequency: **1** (fastest)
+   - UDP Port: **5606**
+2. Choose **AMS2 / PC2** in the app or run:
+```powershell
+python race_led.py --mode ams2
+```
+Listens for UDP telemetry on port 5606 (`--ams2-port` to change it). Reads race flags, the speed limiter (pit limiter), and race/pit state. Works on the same PC or from the game PC over the network (`--host 0.0.0.0`).
 
 ## 3) Keyboard controls (work in any mode)
 
@@ -107,7 +137,8 @@ This is handy for testing, or for games without telemetry support.
 - If the LED doesn't connect: confirm the IP, and that your PC is on the same network as the L900. Make sure you used your Tapo account email/password (not the local device password).
 - The `tapo` library uses the local Tapo protocol and requires your TP-Link cloud credentials.
 - For F1, if nothing happens, double-check UDP Telemetry is ON and the port matches (`--port 20777`).
-- For ACC, run the script on the same Windows machine as the game.
+- For ACC / AC / iRacing, run the script on the same Windows machine as the game.
+- For AMS2 / Project CARS 2, make sure UDP Protocol Version is set to Project CARS 2 and UDP port 5606 is reachable (check Windows Firewall if running across PCs).
 - You can also pass credentials via CLI/env:
   - `--ip 192.168.1.50 --email you@example.com --password ...`
   - or env vars `TAPO_DEVICE_IP`, `TAPO_EMAIL`, `TAPO_PASSWORD`

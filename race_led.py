@@ -1041,6 +1041,646 @@ class ACCTelemetrySource:
         self._close_maps()
 
 # -----------------------------
+# Assetto Corsa (original) shared memory source (Windows)
+# -----------------------------
+
+_AC_GRAPHIC_STRUCT = None
+
+
+def _build_ac_graphic_struct():
+    import ctypes
+    from ctypes import c_int32, c_float, c_wchar
+
+    class SPageFileGraphicAC(ctypes.LittleEndianStructure):
+        _pack_ = 4
+        _fields_ = [
+            ("packetId", c_int32),
+            ("status", c_int32),
+            ("session", c_int32),
+            ("currentTime", c_wchar * 15),
+            ("lastTime", c_wchar * 15),
+            ("bestTime", c_wchar * 15),
+            ("split", c_wchar * 15),
+            ("completedLaps", c_int32),
+            ("position", c_int32),
+            ("iCurrentTime", c_int32),
+            ("iLastTime", c_int32),
+            ("iBestTime", c_int32),
+            ("sessionTimeLeft", c_float),
+            ("distanceTraveled", c_float),
+            ("isInPit", c_int32),
+            ("currentSectorIndex", c_int32),
+            ("lastSectorTime", c_int32),
+            ("numberOfLaps", c_int32),
+            ("tyreCompound", c_wchar * 33),
+            ("replayTimeMultiplier", c_float),
+            ("normalizedCarPosition", c_float),
+            ("carCoordinates", c_float * 3),
+            ("penaltyTime", c_float),
+            ("flag", c_int32),
+            ("idealLineOn", c_int32),
+            ("isInPitLane", c_int32),
+            ("surfaceGrip", c_float),
+        ]
+
+    return SPageFileGraphicAC
+
+
+def _ac_graphic_struct():
+    global _AC_GRAPHIC_STRUCT
+    if _AC_GRAPHIC_STRUCT is None:
+        _AC_GRAPHIC_STRUCT = _build_ac_graphic_struct()
+    return _AC_GRAPHIC_STRUCT
+
+
+def _ac_flag_to_flag(value: int) -> str:
+    # Assetto Corsa flag enum: 0 none, 1 blue, 2 yellow, 3 black, 4 white, 5 checkered, 6 penalty
+    mapping = {
+        0: Flag.NONE,
+        1: Flag.BLUE,
+        2: Flag.YELLOW,
+        3: Flag.BLACK,
+        4: Flag.WHITE,
+        5: Flag.CHECKERED,
+        6: Flag.PENALTY,
+    }
+    return mapping.get(value, Flag.NONE)
+
+
+class ACTelemetrySource:
+    """Reads Assetto Corsa (original) shared memory on Windows."""
+
+    PHYSICS_MAP_NAME = "Local\\acpmf_physics"
+    GRAPHICS_MAP_NAME = "Local\\acpmf_graphics"
+
+    def __init__(self):
+        self.state = RaceState()
+        self._physics_mm = None
+        self._graphics_mm = None
+        self._last_ok = 0.0
+        self._last_flag_log = None
+        self._next_open_attempt = 0.0
+
+    def _sizes(self):
+        import ctypes
+        return ctypes.sizeof(_acc_physics_struct()), ctypes.sizeof(_ac_graphic_struct())
+
+    def _open_maps(self):
+        import mmap
+        now = time.monotonic()
+        if self._physics_mm is not None and self._graphics_mm is not None:
+            return
+        if now < self._next_open_attempt:
+            return
+        self._next_open_attempt = now + 0.5
+        phys_size, gfx_size = self._sizes()
+        if self._physics_mm is None and _acc_mapping_exists(self.PHYSICS_MAP_NAME):
+            try:
+                self._physics_mm = mmap.mmap(-1, phys_size, tagname=self.PHYSICS_MAP_NAME)
+            except Exception:
+                self._physics_mm = None
+        if self._graphics_mm is None and _acc_mapping_exists(self.GRAPHICS_MAP_NAME):
+            try:
+                self._graphics_mm = mmap.mmap(-1, gfx_size, tagname=self.GRAPHICS_MAP_NAME)
+            except Exception:
+                self._graphics_mm = None
+
+    def _close_maps(self):
+        for attr in ("_physics_mm", "_graphics_mm"):
+            mm = getattr(self, attr)
+            if mm is not None:
+                try:
+                    mm.close()
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+
+    def _read_physics(self):
+        try:
+            import ctypes
+            self._open_maps()
+            if self._physics_mm is None:
+                return None
+            struct_cls = _acc_physics_struct()
+            size = ctypes.sizeof(struct_cls)
+            self._physics_mm.seek(0)
+            raw = self._physics_mm.read(size)
+            if len(raw) < size:
+                return None
+            buf = struct_cls.from_buffer_copy(raw)
+            return {
+                "packetId": int(buf.packetId),
+                "pitLimiterOn": int(buf.pitLimiterOn),
+                "speedKmh": float(buf.speedKmh),
+            }
+        except Exception:
+            return None
+
+    def _read_graphics(self):
+        try:
+            import ctypes
+            self._open_maps()
+            if self._graphics_mm is None:
+                return None
+            struct_cls = _ac_graphic_struct()
+            size = ctypes.sizeof(struct_cls)
+            self._graphics_mm.seek(0)
+            raw = self._graphics_mm.read(size)
+            if len(raw) < size:
+                return None
+            buf = struct_cls.from_buffer_copy(raw)
+            flag_val = int(buf.flag)
+            if flag_val < 0 or flag_val > 6:
+                flag_val = 0
+            return {
+                "packetId": int(buf.packetId),
+                "status": int(buf.status),
+                "isInPit": int(buf.isInPit),
+                "isInPitLane": int(buf.isInPitLane),
+                "flag": flag_val,
+            }
+        except Exception:
+            return None
+
+    def poll_once(self):
+        phys = self._read_physics()
+        gfx = self._read_graphics()
+        if phys is None and gfx is None:
+            if self._last_ok and (time.monotonic() - self._last_ok) > 2.0:
+                self.state.game_active = False
+                self.state.pit_limiter = False
+                self.state.flag = Flag.NONE
+                self.state.in_pit_lane = False
+            return
+
+        self._last_ok = time.monotonic()
+        if gfx is not None:
+            status = gfx.get("status", 0)
+            # AC_STATUS: 0=OFF, 1=REPLAY, 2=LIVE, 3=PAUSE
+            self.state.game_active = status in (2, 3)
+            if not self.state.game_active:
+                self.state.pit_limiter = False
+                self.state.flag = Flag.NONE
+                self.state.in_pit_lane = False
+                return
+            self.state.in_pit_lane = gfx.get("isInPitLane", 0) == 1
+            self.state.flag = _ac_flag_to_flag(gfx.get("flag", 0))
+            key = (gfx.get("flag"), gfx.get("isInPitLane"))
+            if key != self._last_flag_log:
+                self._last_flag_log = key
+                print(f"[AC] flag={gfx.get('flag')} isInPitLane={gfx.get('isInPitLane')} -> {self.state.flag}")
+        elif phys is not None:
+            self.state.game_active = True
+
+        if phys is not None:
+            self.state.pit_limiter = phys.get("pitLimiterOn", 0) == 1
+
+    async def run(self, stop_event: asyncio.Event):
+        print("[AC] Reading Assetto Corsa shared memory (Local\\acpmf_physics / acpmf_graphics)")
+        print("[AC] Make sure Assetto Corsa is running.")
+        last_log = 0.0
+        while not stop_event.is_set():
+            try:
+                self.poll_once()
+            except Exception as e:
+                print(f"[AC] poll error: {e}")
+            now = time.monotonic()
+            if now - last_log > 5.0:
+                last_log = now
+                if self.state.game_active:
+                    print(f"[AC] state: flag={self.state.flag} pit_limiter={self.state.pit_limiter} in_pit={self.state.in_pit_lane}")
+                else:
+                    print("[AC] waiting for Assetto Corsa session...")
+            await asyncio.sleep(0.05)  # 20Hz poll
+        self._close_maps()
+
+
+# -----------------------------
+# iRacing shared memory source (Windows)
+# -----------------------------
+
+# iRacing SessionFlags bits (irsdk_Flags)
+IRACING_FLAG_CHECKERED = 0x00000001
+IRACING_FLAG_WHITE = 0x00000002
+IRACING_FLAG_GREEN = 0x00000004
+IRACING_FLAG_YELLOW = 0x00000008
+IRACING_FLAG_RED = 0x00000010
+IRACING_FLAG_BLUE = 0x00000020
+IRACING_FLAG_YELLOW_WAVING = 0x00000100
+IRACING_FLAG_CAUTION = 0x00004000
+IRACING_FLAG_CAUTION_WAVING = 0x00008000
+IRACING_FLAG_BLACK = 0x00010000
+IRACING_FLAG_DISQUALIFY = 0x00020000
+IRACING_ENGINE_WARNING_PIT_LIMITER = 0x0010
+
+
+def _iracing_flags_to_flag(flags: int, session_state: int) -> str:
+    if flags & IRACING_FLAG_RED:
+        return Flag.RED
+    if flags & (IRACING_FLAG_BLACK | IRACING_FLAG_DISQUALIFY):
+        return Flag.BLACK
+    if flags & IRACING_FLAG_CHECKERED:
+        return Flag.CHECKERED
+    if flags & (IRACING_FLAG_CAUTION | IRACING_FLAG_CAUTION_WAVING):
+        return Flag.SC
+    if flags & (IRACING_FLAG_YELLOW | IRACING_FLAG_YELLOW_WAVING):
+        return Flag.YELLOW
+    if flags & IRACING_FLAG_BLUE:
+        return Flag.BLUE
+    if flags & IRACING_FLAG_WHITE:
+        return Flag.WHITE
+    if flags & IRACING_FLAG_GREEN:
+        return Flag.GREEN
+    if session_state == 5:  # irsdk_checkered session state
+        return Flag.CHECKERED
+    return Flag.NONE
+
+
+class IRacingTelemetrySource:
+    """Reads live iRacing telemetry from Local\\IRSDKMemMapFileName."""
+
+    MAP_NAME = "Local\\IRSDKMemMapFileName"
+    HEADER_SIZE = 112
+    VAR_STRIDE_NEW = 144
+    VAR_NAME_OFFSET_NEW = 16
+    VAR_STRIDE_OLD = 140
+    VAR_NAME_OFFSET_OLD = 12
+    TARGET_VARS = ("SessionFlags", "EngineWarnings", "SessionState", "IsOnTrack", "IsOnTrackCar")
+
+    def __init__(self):
+        self.state = RaceState()
+        self._handle = None
+        self._view = None
+        self._vars = {}
+        self._var_stride = self.VAR_STRIDE_NEW
+        self._var_name_offset = self.VAR_NAME_OFFSET_NEW
+        self._layout_key = None
+        self._last_ok = 0.0
+        self._next_var_refresh = 0.0
+        self._last_log_state = None
+
+    def _open(self) -> bool:
+        try:
+            import ctypes
+            k32 = ctypes.windll.kernel32
+            k32.OpenFileMappingW.restype = ctypes.c_void_p
+            k32.OpenFileMappingW.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_wchar_p]
+            k32.MapViewOfFile.restype = ctypes.c_void_p
+            k32.MapViewOfFile.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_size_t]
+            k32.UnmapViewOfFile.argtypes = [ctypes.c_void_p]
+            k32.CloseHandle.argtypes = [ctypes.c_void_p]
+            handle = k32.OpenFileMappingW(0x0004, 0, self.MAP_NAME)  # FILE_MAP_READ
+            if not handle:
+                return False
+            view = k32.MapViewOfFile(handle, 0x0004, 0, 0, 0)
+            if not view:
+                k32.CloseHandle(handle)
+                return False
+            self._handle = handle
+            self._view = int(view)
+            return True
+        except Exception:
+            self._handle = None
+            self._view = None
+            return False
+
+    def _close(self):
+        try:
+            import ctypes
+            k32 = ctypes.windll.kernel32
+            k32.UnmapViewOfFile.argtypes = [ctypes.c_void_p]
+            k32.CloseHandle.argtypes = [ctypes.c_void_p]
+            if self._view:
+                k32.UnmapViewOfFile(self._view)
+            if self._handle:
+                k32.CloseHandle(self._handle)
+        except Exception:
+            pass
+        self._view = None
+        self._handle = None
+        self._vars = {}
+        self._layout_key = None
+
+    def _read(self, offset: int, size: int) -> bytes:
+        if not self._view or offset < 0 or size <= 0:
+            return b""
+        try:
+            import ctypes
+            return ctypes.string_at(self._view + int(offset), int(size))
+        except Exception:
+            return b""
+
+    def _reset_state(self):
+        self.state.game_active = False
+        self.state.pit_limiter = False
+        self.state.flag = Flag.NONE
+        self.state.in_pit_lane = False
+
+    def _scan_vars(self, num_vars: int, var_header_offset: int, stride: int, name_off: int) -> dict:
+        raw = self._read(var_header_offset, num_vars * stride)
+        if len(raw) < num_vars * stride:
+            return {}
+        found = {}
+        for i in range(num_vars):
+            base = i * stride
+            vtype, voffset, _count = struct.unpack_from("<3i", raw, base)
+            name = raw[base + name_off:base + name_off + 32].split(b"\x00", 1)[0].decode("ascii", "ignore")
+            if name in self.TARGET_VARS:
+                found[name] = (vtype, voffset)
+        return found
+
+    def _refresh_vars(self, num_vars: int, var_header_offset: int):
+        found = self._scan_vars(num_vars, var_header_offset, self.VAR_STRIDE_NEW, self.VAR_NAME_OFFSET_NEW)
+        if found:
+            self._vars = found
+            self._var_stride = self.VAR_STRIDE_NEW
+            self._var_name_offset = self.VAR_NAME_OFFSET_NEW
+            return
+        found = self._scan_vars(num_vars, var_header_offset, self.VAR_STRIDE_OLD, self.VAR_NAME_OFFSET_OLD)
+        if found:
+            self._vars = found
+            self._var_stride = self.VAR_STRIDE_OLD
+            self._var_name_offset = self.VAR_NAME_OFFSET_OLD
+            return
+        self._vars = {}
+
+    def _read_var(self, row: bytes, var: tuple):
+        vtype, voffset = var
+        size = {0: 1, 1: 1, 2: 4, 3: 4, 4: 4, 5: 8}.get(vtype, 4)
+        if voffset < 0 or voffset + size > len(row):
+            return None
+        raw = row[voffset:voffset + size]
+        if vtype == 4:
+            return struct.unpack("<f", raw)[0]
+        if vtype == 5:
+            return struct.unpack("<d", raw)[0]
+        if vtype == 2:
+            return struct.unpack("<i", raw)[0]
+        if vtype == 3:
+            return struct.unpack("<I", raw)[0]
+        if vtype == 1:
+            return raw[0] != 0
+        return raw[0]
+
+    def _best_buffer(self, hdr_raw: bytes, num_buf: int):
+        """Return (slot_index, tick, byte_offset) for the live telemetry row."""
+        num_buf = max(1, min(4, num_buf))
+        # Current SDK header: curBuf at offset 44; varBuf[i] is 16 bytes at 48 + i*16
+        # (tickCount, bufOffset, tickCountBegin, pad).
+        cur_buf = hdr_raw[44] if len(hdr_raw) > 44 else 0
+        if 0 <= cur_buf < num_buf and 48 + cur_buf * 16 + 12 <= len(hdr_raw):
+            tick, boff, _begin = struct.unpack_from("<3i", hdr_raw, 48 + cur_buf * 16)
+            if 0 < boff < 64 * 1024 * 1024 and tick >= 0:
+                return (cur_buf, tick, boff)
+        best = None
+        if 48 + num_buf * 16 <= len(hdr_raw):
+            for i in range(num_buf):
+                tick, boff, _begin = struct.unpack_from("<3i", hdr_raw, 48 + i * 16)
+                if 0 < boff < 64 * 1024 * 1024 and tick >= 0:
+                    if best is None or tick > best[1]:
+                        best = (i, tick, boff)
+        if best is not None:
+            return best
+        # Older SDK: irsdk_varBuf is 12 bytes.
+        if 48 + num_buf * 12 <= len(hdr_raw):
+            for i in range(num_buf):
+                tick, boff = struct.unpack_from("<2i", hdr_raw, 48 + i * 12)
+                if 0 < boff < 64 * 1024 * 1024 and tick >= 0:
+                    if best is None or tick > best[1]:
+                        best = (i, tick, boff)
+        return best
+
+    def poll_once(self):
+        now = time.monotonic()
+        if self._view is None and not self._open():
+            if self._last_ok and now - self._last_ok > 2.0:
+                self._reset_state()
+            return
+
+        hdr_raw = self._read(0, self.HEADER_SIZE)
+        if len(hdr_raw) < 40:
+            self._close()
+            return
+        fields = struct.unpack_from("<10i", hdr_raw, 0)
+        _ver, status, _tick_rate, _sess_upd, _sess_len, _sess_off, num_vars, var_off, num_buf, buf_len = fields
+        connected = bool(status & 1) and 0 < num_vars <= 4096 and var_off > 0 and buf_len > 0
+        if not connected:
+            if self._last_ok and now - self._last_ok > 2.0:
+                self._reset_state()
+            return
+
+        key = (num_vars, var_off, buf_len)
+        if key != self._layout_key or (not self._vars and now >= self._next_var_refresh):
+            self._refresh_vars(num_vars, var_off)
+            self._layout_key = key
+            self._next_var_refresh = now + 2.0
+        if not self._vars:
+            return
+
+        num_buf = max(1, min(4, num_buf))
+        selected = self._best_buffer(hdr_raw, num_buf)
+        if selected is None:
+            return
+        slot, tick, buf_off = selected
+        row = self._read(buf_off, buf_len)
+        if len(row) < buf_len:
+            return
+        # Torn-read check: if a new write started while copying, tickCountBegin
+        # no longer matches the completed tickCount we selected.
+        check = self._read(48 + slot * 16, 12)
+        if len(check) == 12 and 48 + slot * 16 + 12 <= len(hdr_raw):
+            saved_tick, _boff, begin_tick = struct.unpack("<3i", check)
+            if saved_tick != tick or begin_tick != tick:
+                return
+
+        values = {name: self._read_var(row, var) for name, var in self._vars.items()}
+        if all(v is None for v in values.values()):
+            return
+
+        flags = int(values.get("SessionFlags") or 0) & 0xFFFFFFFF
+        warnings = int(values.get("EngineWarnings") or 0) & 0xFFFFFFFF
+        session_state = values.get("SessionState")
+        if session_state is None:
+            session_state = 4
+        session_state = int(session_state or 0)
+        is_on_track = values.get("IsOnTrack")
+        if is_on_track is None:
+            is_on_track = values.get("IsOnTrackCar")
+
+        self._last_ok = now
+        on_track = True if is_on_track is None else bool(is_on_track)
+        self.state.game_active = (session_state != 0) and on_track
+        if not self.state.game_active:
+            self.state.flag = Flag.NONE
+            self.state.pit_limiter = False
+            return
+
+        self.state.flag = _iracing_flags_to_flag(flags, session_state)
+        self.state.pit_limiter = bool(warnings & IRACING_ENGINE_WARNING_PIT_LIMITER)
+        self.state.in_pit_lane = False
+
+        log_key = (flags, session_state, self.state.pit_limiter)
+        if log_key != self._last_log_state:
+            self._last_log_state = log_key
+            print(f"[IRACING] flags=0x{flags:08x} state={session_state} -> flag={self.state.flag} pit_limiter={self.state.pit_limiter}")
+
+    async def run(self, stop_event: asyncio.Event):
+        print("[IRACING] Reading iRacing shared memory (Local\\IRSDKMemMapFileName)")
+        print("[IRACING] Make sure iRacing is running and you are in a session.")
+        last_log = 0.0
+        while not stop_event.is_set():
+            try:
+                self.poll_once()
+            except Exception as e:
+                print(f"[IRACING] poll error: {e}")
+            now = time.monotonic()
+            if now - last_log > 5.0:
+                last_log = now
+                if self.state.game_active:
+                    print(f"[IRACING] state: flag={self.state.flag} pit_limiter={self.state.pit_limiter}")
+                else:
+                    print("[IRACING] waiting for iRacing session...")
+            await asyncio.sleep(0.05)  # 20Hz poll
+        self._close()
+
+
+# -----------------------------
+# Automobilista 2 / Project CARS 2 UDP source
+# -----------------------------
+
+# Project CARS 2 / AMS2 UDP protocol (packet type 0 telemetry, 3 timings, 4 game state).
+AMS2_TELEMETRY_CAR_FLAGS_OFFSET = 17
+AMS2_CAR_FLAG_SPEED_LIMITER = 1 << 3
+AMS2_TIMINGS_LOCAL_INDEX_OFFSET = 1057
+AMS2_TIMINGS_PARTICIPANTS_OFFSET = 33
+AMS2_TIMINGS_PARTICIPANT_SIZE = 32
+AMS2_GAME_STATE_OFFSET = 14
+
+
+def _ams2_flag_colour_to_flag(colour: int) -> str:
+    # Flag colours (sHighestFlagColour): 0 none, 1 green, 2 blue, 3/4 white, 5 red,
+    # 6/7 yellow, 8 black & white, 9 black/orange, 10 black, 11 chequered
+    mapping = {
+        0: Flag.NONE,
+        1: Flag.GREEN,
+        2: Flag.BLUE,
+        3: Flag.WHITE,
+        4: Flag.WHITE,
+        5: Flag.RED,
+        6: Flag.YELLOW,
+        7: Flag.YELLOW,
+        8: Flag.BLACK,
+        9: Flag.YELLOW,
+        10: Flag.BLACK,
+        11: Flag.CHECKERED,
+    }
+    return mapping.get(colour, Flag.NONE)
+
+
+class AMS2TelemetrySource:
+    """Reads Automobilista 2 / Project CARS 2 UDP telemetry (default port 5606)."""
+
+    def __init__(self, host: str = "0.0.0.0", port: int = 5606):
+        self.host = host
+        self.port = port
+        self.state = RaceState()
+        self._last_packet_time = 0.0
+        self._last_log_state = None
+
+    def feed_packet(self, data: bytes):
+        if len(data) < 12:
+            return
+        packet_type = data[10]
+        now = time.monotonic()
+
+        if packet_type == 0:  # telemetry
+            if len(data) < 18:
+                return
+            car_flags = data[AMS2_TELEMETRY_CAR_FLAGS_OFFSET]
+            self.state.pit_limiter = bool(car_flags & AMS2_CAR_FLAG_SPEED_LIMITER)
+            self.state.game_active = True
+            self._last_packet_time = now
+            self._log_if_changed()
+            return
+
+        if packet_type == 3:  # timings: per-participant flags
+            if len(data) < AMS2_TIMINGS_LOCAL_INDEX_OFFSET + 2:
+                return
+            local_idx = struct.unpack_from("<H", data, AMS2_TIMINGS_LOCAL_INDEX_OFFSET)[0]
+            off = AMS2_TIMINGS_PARTICIPANTS_OFFSET + local_idx * AMS2_TIMINGS_PARTICIPANT_SIZE
+            if off + AMS2_TIMINGS_PARTICIPANT_SIZE > len(data):
+                return
+            highest = data[off + 16]
+            pit_schedule = data[off + 17]
+            race_state = data[off + 20] & 0x7F
+            colour = highest >> 2
+            flag = _ams2_flag_colour_to_flag(colour)
+            if flag == Flag.NONE:
+                if race_state == 3:  # finished
+                    flag = Flag.CHECKERED
+                elif race_state == 4:  # disqualified
+                    flag = Flag.BLACK
+            self.state.flag = flag
+            pit_mode = pit_schedule & 0x07
+            self.state.in_pit_lane = pit_mode in (1, 2, 3)
+            self.state.game_active = True
+            self._last_packet_time = now
+            self._log_if_changed()
+            return
+
+        if packet_type == 4:  # game state
+            if len(data) <= AMS2_GAME_STATE_OFFSET:
+                return
+            gs = data[AMS2_GAME_STATE_OFFSET]
+            # GAME_INGAME_PLAYING = 2, GAME_INGAME_PAUSED = 3
+            if gs in (0, 1, 6, 7):
+                self.state.game_active = False
+                self.state.flag = Flag.NONE
+                self.state.pit_limiter = False
+                self.state.in_pit_lane = False
+            elif gs in (2, 3):
+                self.state.game_active = True
+            self._last_packet_time = now
+            self._log_if_changed()
+
+    def _log_if_changed(self):
+        key = (self.state.flag, self.state.pit_limiter, self.state.game_active, self.state.in_pit_lane)
+        if key != self._last_log_state:
+            self._last_log_state = key
+            if self.state.game_active:
+                print(f"[AMS2] state: flag={self.state.flag} pit_limiter={self.state.pit_limiter} in_pit={self.state.in_pit_lane}")
+
+    async def run(self, stop_event: asyncio.Event):
+        loop = asyncio.get_running_loop()
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind((self.host, self.port))
+        except OSError as e:
+            print(f"[AMS2] ERROR: Could not bind UDP {self.host}:{self.port} - {e}")
+            print(f"[AMS2] Make sure no other app is using port {self.port}.")
+            return
+        sock.setblocking(False)
+        print(f"[AMS2] Listening for AMS2 / Project CARS 2 UDP telemetry on {self.host}:{self.port}")
+        print(f"[AMS2] In AMS2: Options > System > UDP Protocol Version = Project CARS 2, UDP Frequency = 1, UDP Port = {self.port}")
+        while not stop_event.is_set():
+            try:
+                data = await asyncio.wait_for(loop.sock_recv(sock, 4096), timeout=0.5)
+                self.feed_packet(data)
+            except asyncio.TimeoutError:
+                if self._last_packet_time and (time.monotonic() - self._last_packet_time) > 5.0:
+                    if self.state.game_active:
+                        print("[AMS2] No telemetry for 5s - waiting for game...")
+                    self.state.game_active = False
+                    self.state.pit_limiter = False
+                    self.state.flag = Flag.NONE
+                    self.state.in_pit_lane = False
+            except Exception as e:
+                print(f"[AMS2] UDP receive error: {e}")
+                await asyncio.sleep(0.2)
+        sock.close()
+
+# -----------------------------
 # Manual / keyboard control
 # -----------------------------
 
@@ -1408,6 +2048,33 @@ def _load_tapo_rest_config(cfg: dict) -> dict:
         return {}
 
 
+VALID_MODES = ("f1", "acc", "ac", "iracing", "ams2", "manual")
+
+
+def _normalize_mode(mode) -> str:
+    mode = str(mode or "").lower()
+    if mode == "demo":
+        print("[MAIN] Demo mode removed; using manual mode.")
+        return "manual"
+    if mode not in VALID_MODES:
+        return "manual"
+    return mode
+
+
+def _create_telemetry_source(mode: str, args):
+    if mode == "f1":
+        return F1TelemetrySource(host=args.host, port=args.port)
+    if mode == "acc":
+        return ACCTelemetrySource()
+    if mode == "ac":
+        return ACTelemetrySource()
+    if mode == "iracing":
+        return IRacingTelemetrySource()
+    if mode == "ams2":
+        return AMS2TelemetrySource(host=args.host, port=int(getattr(args, "ams2_port", 5606) or 5606))
+    return None
+
+
 async def async_main(args):
     # Load config unless dry-run with no config
     cfg = {}
@@ -1473,11 +2140,7 @@ async def async_main(args):
 
     tasks = []
 
-    mode = args.mode.lower()
-    if mode == "demo" or mode not in ("f1", "acc", "manual"):
-        if mode == "demo":
-            print("[MAIN] Demo mode removed; using manual mode.")
-        mode = "manual"
+    mode = _normalize_mode(args.mode)
 
     # Renderer loop
     tasks.append(asyncio.create_task(renderer.run(stop_event), name="renderer"))
@@ -1487,25 +2150,17 @@ async def async_main(args):
     if mode == "manual":
         renderer.update_state(RaceState(flag=Flag.GREEN, game_active=True))
         tasks.append(asyncio.create_task(keyboard_loop(renderer, stop_event, renderer.state, enable_manual=True, led=led), name="keyboard"))
-    elif mode == "f1":
-        source = F1TelemetrySource(host=args.host, port=args.port)
-        # bridge: periodically copy source state to renderer
-        async def bridge():
-            while not stop_event.is_set():
-                renderer.update_state(source.state)
-                await asyncio.sleep(0.05)
-        tasks.append(asyncio.create_task(source.run(stop_event), name="f1"))
-        tasks.append(asyncio.create_task(bridge(), name="bridge"))
-        tasks.append(asyncio.create_task(keyboard_loop(renderer, stop_event, source.state, enable_manual=True, led=led), name="keyboard"))
-    elif mode == "acc":
-        source = ACCTelemetrySource()
-        async def bridge():
-            while not stop_event.is_set():
-                renderer.update_state(source.state)
-                await asyncio.sleep(0.05)
-        tasks.append(asyncio.create_task(source.run(stop_event), name="acc"))
-        tasks.append(asyncio.create_task(bridge(), name="bridge"))
-        tasks.append(asyncio.create_task(keyboard_loop(renderer, stop_event, source.state, enable_manual=True, led=led), name="keyboard"))
+    else:
+        source = _create_telemetry_source(mode, args)
+        if source is not None:
+            # bridge: periodically copy source state to renderer
+            async def bridge():
+                while not stop_event.is_set():
+                    renderer.update_state(source.state)
+                    await asyncio.sleep(0.05)
+            tasks.append(asyncio.create_task(source.run(stop_event), name=mode))
+            tasks.append(asyncio.create_task(bridge(), name="bridge"))
+            tasks.append(asyncio.create_task(keyboard_loop(renderer, stop_event, source.state, enable_manual=True, led=led), name="keyboard"))
 
     try:
         await asyncio.gather(*tasks)
@@ -1599,9 +2254,7 @@ def run_gui(args):
             holder["renderer"] = renderer
             holder["stop"] = stop_event
 
-            initial_mode = args.mode.lower()
-            if initial_mode == "demo" or initial_mode not in ("f1", "acc", "manual"):
-                initial_mode = "manual"
+            initial_mode = _normalize_mode(args.mode)
             holder["mode"] = initial_mode
             holder["desired_mode"] = initial_mode
 
@@ -1631,36 +2284,24 @@ def run_gui(args):
 
                 if mode == "manual":
                     renderer.update_state(RaceState(flag=Flag.NONE, pit_limiter=False, in_pit_lane=False, game_active=True))
-                elif mode == "f1":
-                    source = F1TelemetrySource(host=args.host, port=args.port)
-
-                    async def bridge_f1():
-                        while not stop_event.is_set():
-                            renderer.update_state(source.state)
-                            await asyncio.sleep(0.05)
-
-                    mode_tasks.append(asyncio.create_task(source.run(stop_event), name="f1"))
-                    mode_tasks.append(asyncio.create_task(bridge_f1(), name="bridge-f1"))
-                elif mode == "acc":
-                    source = ACCTelemetrySource()
-
-                    async def bridge_acc():
-                        while not stop_event.is_set():
-                            renderer.update_state(source.state)
-                            await asyncio.sleep(0.05)
-
-                    mode_tasks.append(asyncio.create_task(source.run(stop_event), name="acc"))
-                    mode_tasks.append(asyncio.create_task(bridge_acc(), name="bridge-acc"))
                 else:
-                    print(f"[ERROR] Unknown mode: {mode}")
-                    renderer.update_state(RaceState(flag=Flag.NONE, pit_limiter=False, in_pit_lane=False, game_active=False))
+                    source = _create_telemetry_source(mode, args)
+                    if source is None:
+                        print(f"[ERROR] Unknown mode: {mode}")
+                        renderer.update_state(RaceState(flag=Flag.NONE, pit_limiter=False, in_pit_lane=False, game_active=False))
+                    else:
+                        async def bridge_source(src=source):
+                            while not stop_event.is_set():
+                                renderer.update_state(src.state)
+                                await asyncio.sleep(0.05)
+
+                        mode_tasks.append(asyncio.create_task(source.run(stop_event), name=mode))
+                        mode_tasks.append(asyncio.create_task(bridge_source(), name=f"bridge-{mode}"))
 
             async def mode_supervisor():
                 nonlocal current_mode
                 while not stop_event.is_set():
-                    desired = (holder.get("desired_mode") or "manual").lower()
-                    if desired not in ("f1", "acc", "manual"):
-                        desired = "manual"
+                    desired = _normalize_mode(holder.get("desired_mode") or "manual")
                     if desired != current_mode:
                         await stop_mode_tasks()
                         # reset transient state when switching modes
@@ -2002,50 +2643,63 @@ def run_gui(args):
     caption(44, 116, "GAME")
     heading(44, 134, "Telemetry source")
 
-    initial_mode = str(args.mode).lower()
-    if initial_mode not in ("f1", "acc", "manual"):
-        initial_mode = "manual"
+    initial_mode = _normalize_mode(args.mode)
     holder["desired_mode"] = initial_mode
-    mode_stat_var.set(initial_mode.upper())
+
+    mode_labels = {
+        "f1": "F1",
+        "acc": "ACC",
+        "ac": "Assetto Corsa",
+        "iracing": "iRacing",
+        "ams2": "AMS2 / PC2",
+        "manual": "Manual",
+    }
+    mode_stat_var.set(mode_labels.get(initial_mode, initial_mode.upper()))
 
     mode_hints = {
         "f1": "F1 UDP telemetry on port 20777",
         "acc": "ACC shared memory on this PC",
+        "ac": "Assetto Corsa shared memory on this PC",
+        "iracing": "iRacing shared memory on this PC",
+        "ams2": "AMS2 / Project CARS 2 UDP on port 5606",
         "manual": "No telemetry - control everything manually",
     }
     mode_hint_var = tk.StringVar(value=mode_hints[initial_mode])
 
     mode_buttons = {}
     game_modes = [
-        ("f1", "F1  ·  UDP telemetry"),
-        ("acc", "ACC  ·  Shared memory"),
-        ("manual", "Manual  ·  No telemetry"),
+        ("f1", "F1"),
+        ("acc", "ACC"),
+        ("ac", "AC"),
+        ("iracing", "iRacing"),
+        ("ams2", "AMS2 / PC2"),
+        ("manual", "Manual"),
     ]
 
     def on_mode_change(desired):
-        if desired not in ("f1", "acc", "manual"):
+        if desired not in VALID_MODES:
             desired = "manual"
         holder["desired_mode"] = desired
         for k, b in mode_buttons.items():
             b.set_selected(k == desired)
         mode_hint_var.set(mode_hints[desired])
-        status_var.set(f"Switching to {desired.upper()}...")
+        status_var.set(f"Switching to {mode_labels.get(desired, desired.upper())}...")
 
     for idx, (key, text) in enumerate(game_modes):
         b = Pill(
             canvas, text, lambda k=key: on_mode_change(k),
-            width=212, height=44, radius=13,
+            width=102, height=42, radius=12,
             fill=SURFACE_2, text_color=TEXT, hover_fill=SURFACE_HOVER,
             selected_fill=ACCENT, selected_text="#ffffff", selected_hover_fill=ACCENT_HOVER,
-            font=(FONT, 10, "bold"), anchor="w", padx=16,
+            font=(FONT, 9, "bold"), anchor="center", padx=0,
         )
-        b.place(x=42, y=172 + idx * 52)
+        b.place(x=42 + (idx % 2) * 112, y=172 + (idx // 2) * 46)
         mode_buttons[key] = b
     for k, b in mode_buttons.items():
         b.set_selected(k == initial_mode)
 
     put(tk.Label(canvas, textvariable=mode_hint_var, fg=MUTED, bg=SURFACE, font=(FONT, 9),
-                 justify="left", wraplength=196), 44, 336)
+                 justify="left", wraplength=204), 44, 318)
 
     # ------------------------------------------------------------------
     # Status card
@@ -2210,7 +2864,7 @@ def run_gui(args):
     # Footer + refresh loop
     # ------------------------------------------------------------------
     put(tk.Label(canvas, textvariable=status_var, fg=MUTED, bg=BG, font=(FONT, 9)), 28, 666)
-    tk.Label(canvas, text="v0.2.2-beta", fg=MUTED, bg=BG, font=(FONT, 9)).place(x=852, y=666, anchor="ne")
+    tk.Label(canvas, text="v0.2.3-beta", fg=MUTED, bg=BG, font=(FONT, 9)).place(x=852, y=666, anchor="ne")
 
     def refresh_status():
         r = holder.get("renderer")
@@ -2228,8 +2882,8 @@ def run_gui(args):
 
         if r and led:
             st = r.state
-            current_mode = str(holder.get("mode", "manual")).upper()
-            mode_stat_var.set(current_mode)
+            current_mode = str(holder.get("mode", "manual")).lower()
+            mode_stat_var.set(mode_labels.get(current_mode, current_mode.upper()))
             flag_stat_var.set(st.flag)
             update_pit_visual(st.pit_limiter)
             bright_now = int(led.master_brightness)
@@ -2261,10 +2915,11 @@ def run_gui(args):
 
 def main():
     parser = argparse.ArgumentParser(description="Tapo L900 Race LED Controller (flags + pit limiter)")
-    parser.add_argument("--mode", default="manual", choices=["f1", "acc", "manual"],
-                        help="Telemetry source: f1, acc, or manual (default: manual)")
-    parser.add_argument("--host", default="0.0.0.0", help="F1 UDP listen host (default: 0.0.0.0)")
+    parser.add_argument("--mode", default="manual", choices=["f1", "acc", "ac", "iracing", "ams2", "manual"],
+                        help="Telemetry source: f1, acc, ac, iracing, ams2, or manual (default: manual)")
+    parser.add_argument("--host", default="0.0.0.0", help="UDP listen host for F1/AMS2 (default: 0.0.0.0)")
     parser.add_argument("--port", type=int, default=20777, help="F1 UDP port (default: 20777)")
+    parser.add_argument("--ams2-port", type=int, default=5606, help="AMS2 / Project CARS 2 UDP port (default: 5606)")
     parser.add_argument("--ip", default=None, help="Tapo device IP (overrides config, direct tapo backend)")
     parser.add_argument("--email", default=None, help="Tapo account email (overrides config, direct tapo backend)")
     parser.add_argument("--password", default=None, help="Tapo account password (overrides config, direct tapo backend)")
