@@ -1708,12 +1708,14 @@ def run_gui(args):
     t.start()
 
     # GUI
-    BG = "#0e1117"
-    SURFACE = "#161b26"
-    SURFACE_2 = "#1e2533"
-    BORDER = "#2a3346"
-    TEXT = "#e7eaf2"
-    MUTED = "#8b95a7"
+    BG = "#0a0e16"
+    BG_GLOW = "#0d1524"
+    SURFACE = "#111827"
+    SURFACE_2 = "#1a2333"
+    SURFACE_HOVER = "#232f44"
+    BORDER = "#222d40"
+    TEXT = "#e8ecf4"
+    MUTED = "#7f8ba3"
     ACCENT = "#4c8dff"
     ACCENT_HOVER = "#3a77e0"
     GREEN = "#22c55e"
@@ -1722,8 +1724,8 @@ def run_gui(args):
 
     root = tk.Tk()
     root.title("Tapo Race LED")
-    root.geometry("640x740")
-    root.minsize(600, 680)
+    root.geometry("880x700")
+    root.resizable(False, False)
     root.configure(bg=BG)
 
     # Prefer the modern Windows 11 variable fonts when available
@@ -1740,7 +1742,7 @@ def run_gui(args):
     except Exception:
         display_font = FONT
 
-    # Dark native title bar on Windows 10/11
+    # Dark native title bar + rounded window corners on Windows 11
     try:
         import ctypes
         root.update_idletasks()
@@ -1749,6 +1751,11 @@ def run_gui(args):
         for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (new/old builds)
             if ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(enabled), ctypes.sizeof(enabled)) == 0:
                 break
+        try:
+            corner = ctypes.c_int(2)  # DWMWCP_ROUND
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(corner), ctypes.sizeof(corner))
+        except Exception:
+            pass
     except Exception:
         pass
 
@@ -1767,184 +1774,314 @@ def run_gui(args):
     except Exception:
         pass
 
-    from tkinter import ttk
+    # ------------------------------------------------------------------
+    # Modern canvas helpers / widgets
+    # ------------------------------------------------------------------
+    def round_rect(cv, x1, y1, x2, y2, r, **kwargs):
+        r = max(0, min(r, (x2 - x1) / 2, (y2 - y1) / 2))
+        pts = [
+            x1 + r, y1, x2 - r, y1, x2, y1,
+            x2, y1 + r, x2, y2 - r, x2, y2,
+            x2 - r, y2, x1 + r, y2, x1, y2,
+            x1, y2 - r, x1, y1 + r, x1, y1,
+        ]
+        return cv.create_polygon(pts, smooth=True, splinesteps=36, **kwargs)
 
-    # Tame the Combobox dropdown list colors (classic tk option database)
-    root.option_add("*TCombobox*Listbox.background", SURFACE_2)
-    root.option_add("*TCombobox*Listbox.foreground", TEXT)
-    root.option_add("*TCombobox*Listbox.selectBackground", ACCENT)
-    root.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
+    class Pill(tk.Canvas):
+        def __init__(self, parent, text, command, width, height, radius=12,
+                     fill=SURFACE_2, text_color=TEXT, hover_fill=SURFACE_HOVER,
+                     hover_text=None, selected_fill=None, selected_text="#ffffff",
+                     selected_hover_fill=None, font=None, anchor="w", padx=16):
+            super().__init__(parent, width=width, height=height, bg=SURFACE,
+                             highlightthickness=0, bd=0, cursor="hand2")
+            self._text = text
+            self._command = command
+            self._cw = width
+            self._ch = height
+            self._radius = radius
+            self._fill = fill
+            self._text_color = text_color
+            self._chover_fill = hover_fill
+            self._chover_text = hover_text if hover_text is not None else text_color
+            self._selected_fill = selected_fill
+            self._selected_text = selected_text
+            self._selected_hover_fill = selected_hover_fill if selected_hover_fill is not None else (selected_fill or hover_fill)
+            self._font = font or (FONT, 10, "bold")
+            self._anchor = anchor
+            self._padx = padx
+            self._selected = False
+            self._chover = False
+            self._draw()
+            self.bind("<Enter>", self._on_enter)
+            self.bind("<Leave>", self._on_leave)
+            self.bind("<Button-1>", self._on_click)
 
-    style = ttk.Style(root)
-    try:
-        style.theme_use("clam")
-    except Exception:
-        pass
-    style.configure(".", background=BG, foreground=TEXT, font=(FONT, 10))
-    style.configure(
-        "TCombobox",
-        fieldbackground=SURFACE_2,
-        background=SURFACE_2,
-        foreground=TEXT,
-        arrowcolor=TEXT,
-        bordercolor=BORDER,
-        lightcolor=SURFACE_2,
-        darkcolor=SURFACE_2,
-        padding=6,
-    )
-    style.map(
-        "TCombobox",
-        fieldbackground=[("readonly", SURFACE_2)],
-        foreground=[("readonly", TEXT)],
-        selectbackground=[("readonly", SURFACE_2)],
-        selectforeground=[("readonly", TEXT)],
-    )
-    style.configure(
-        "Horizontal.TScale",
-        background=SURFACE,
-        troughcolor=BORDER,
-        bordercolor=SURFACE,
-        lightcolor=ACCENT,
-        darkcolor=ACCENT,
-    )
+        def _draw(self):
+            self.delete("all")
+            if self._selected and self._selected_fill:
+                fill = self._selected_hover_fill if self._chover else self._selected_fill
+                fg = self._selected_text
+            else:
+                fill = self._chover_fill if self._chover else self._fill
+                fg = self._chover_text if self._chover else self._text_color
+            round_rect(self, 1, 1, self._cw - 1, self._ch - 1, self._radius, fill=fill, outline="")
+            if self._anchor == "w":
+                self.create_text(self._padx, self._ch / 2, text=self._text, fill=fg, font=self._font, anchor="w")
+            else:
+                self.create_text(self._cw / 2, self._ch / 2, text=self._text, fill=fg, font=self._font, anchor="center")
 
-    def make_card():
-        outer = tk.Frame(root, bg=SURFACE, highlightbackground=BORDER, highlightthickness=1, bd=0)
-        outer.pack(fill="x", padx=18, pady=(0, 8))
-        inner = tk.Frame(outer, bg=SURFACE)
-        inner.pack(fill="x", padx=16, pady=10)
-        return inner
+        def _on_enter(self, _e):
+            self._chover = True
+            self._draw()
 
-    def card_title(parent, text):
-        return tk.Label(parent, text=text, font=(FONT, 9, "bold"), bg=SURFACE, fg=MUTED)
+        def _on_leave(self, _e):
+            self._chover = False
+            self._draw()
 
-    def action_button(parent, text, command, bg=SURFACE_2, fg=TEXT, hover=BORDER, **kw):
-        btn = tk.Button(
-            parent,
-            text=text,
-            command=command,
-            bg=bg,
-            fg=fg,
-            activebackground=hover,
-            activeforeground=fg,
-            relief="flat",
-            bd=0,
-            highlightthickness=0,
-            cursor="hand2",
-            font=(FONT, 10, "bold"),
-            padx=12,
-            pady=8,
-            **kw,
-        )
-        btn.bind("<Enter>", lambda _e: btn.configure(bg=hover))
-        btn.bind("<Leave>", lambda _e: btn.configure(bg=bg))
-        return btn
+        def _on_click(self, _e):
+            if self._command:
+                self._command()
+
+        def set_selected(self, value):
+            value = bool(value)
+            if value != self._selected:
+                self._selected = value
+                self._draw()
+
+    class Swatch(tk.Canvas):
+        def __init__(self, parent, name, color, command):
+            super().__init__(parent, width=64, height=72, bg=SURFACE,
+                             highlightthickness=0, bd=0, cursor="hand2")
+            self._name = name
+            self._color = color
+            self._command = command
+            self._chover = False
+            self._draw()
+            self.bind("<Enter>", self._enter)
+            self.bind("<Leave>", self._leave)
+            self.bind("<Button-1>", lambda _e: self._command())
+
+        def _draw(self):
+            self.delete("all")
+            cx, cy, r = 32, 25, 18
+            if self._chover:
+                self.create_oval(cx - r - 4, cy - r - 4, cx + r + 4, cy + r + 4, outline=ACCENT, width=2)
+            self.create_oval(cx - r, cy - r, cx + r, cy + r, fill=self._color, outline=self._color)
+            if self._color.lower() in ("#e5e7eb", "#ffffff"):
+                self.create_oval(cx - r, cy - r, cx + r, cy + r, outline="#93a3bd")
+            self.create_text(cx, 58, text=self._name, fill=MUTED, font=(FONT, 8))
+
+        def _enter(self, _e):
+            self._chover = True
+            self._draw()
+
+        def _leave(self, _e):
+            self._chover = False
+            self._draw()
+
+    class ModernSlider(tk.Canvas):
+        def __init__(self, parent, width, height, value, command):
+            super().__init__(parent, width=width, height=height, bg=SURFACE,
+                             highlightthickness=0, bd=0, cursor="hand2")
+            self._cw = width
+            self._ch = height
+            self._min = 1
+            self._max = 100
+            self._value = max(self._min, min(self._max, float(value)))
+            self._command = command
+            self._pad = 12
+            self._draw()
+            self.bind("<Button-1>", self._on_click)
+            self.bind("<B1-Motion>", self._on_drag)
+
+        def _set(self, x):
+            frac = (x - self._pad) / float(self._cw - 2 * self._pad)
+            frac = max(0.0, min(1.0, frac))
+            self._value = self._min + frac * (self._max - self._min)
+            self._draw()
+            if self._command:
+                self._command(int(round(self._value)))
+
+        def _draw(self):
+            self.delete("all")
+            cy = self._ch / 2
+            x1 = self._pad
+            x2 = self._cw - self._pad
+            round_rect(self, x1, cy - 3, x2, cy + 3, 3, fill=BORDER, outline="")
+            frac = (self._value - self._min) / (self._max - self._min)
+            tx = x1 + (x2 - x1) * frac
+            if tx > x1 + 4:
+                round_rect(self, x1, cy - 3, tx, cy + 3, 3, fill=ACCENT, outline="")
+            r = 9
+            self.create_oval(tx - r, cy - r, tx + r, cy + r, fill="#ffffff", outline=ACCENT, width=3)
+
+        def _on_click(self, e):
+            self._set(e.x)
+
+        def _on_drag(self, e):
+            self._set(e.x)
+
+        def set_value(self, value):
+            self._value = max(self._min, min(self._max, float(value)))
+            self._draw()
+
+    class Toggle(tk.Canvas):
+        def __init__(self, parent, command):
+            super().__init__(parent, width=56, height=30, bg=SURFACE,
+                             highlightthickness=0, bd=0, cursor="hand2")
+            self._on = False
+            self._command = command
+            self._draw()
+            self.bind("<Button-1>", lambda _e: self._command())
+
+        def _draw(self):
+            self.delete("all")
+            if self._on:
+                round_rect(self, 2, 2, 54, 28, 13, fill=ACCENT, outline=ACCENT)
+                kx = 40
+            else:
+                round_rect(self, 2, 2, 54, 28, 13, fill=SURFACE_2, outline=BORDER)
+                kx = 16
+            self.create_oval(kx - 10, 5, kx + 10, 25, fill="#ffffff", outline="")
+
+        def set_state(self, on):
+            on = bool(on)
+            if on != self._on:
+                self._on = on
+                self._draw()
+
+    # ------------------------------------------------------------------
+    # Window layout (single canvas background with rounded cards)
+    # ------------------------------------------------------------------
+    W, H = 880, 700
+    canvas = tk.Canvas(root, width=W, height=H, bg=BG, highlightthickness=0, bd=0)
+    canvas.pack(fill="both", expand=True)
+
+    # Decorative ambient shapes
+    canvas.create_oval(640, -200, 1080, 240, fill=BG_GLOW, outline="")
+    canvas.create_oval(-180, 500, 220, 900, fill=BG_GLOW, outline="")
+
+    def card(x, y, w, h, r=18):
+        round_rect(canvas, x, y, x + w, y + h, r, fill=SURFACE, outline=BORDER)
+
+    card(24, 100, 248, 282)     # game
+    card(24, 396, 248, 252)     # status
+    card(288, 100, 568, 98)     # brightness
+    card(288, 212, 568, 180)    # manual color
+    card(288, 406, 568, 242)    # race flags
+
+    def put(widget, x, y):
+        widget.place(x=x, y=y)
+        return widget
+
+    def caption(x, y, text):
+        return put(tk.Label(canvas, text=text, fg=MUTED, bg=SURFACE, font=(FONT, 8, "bold")), x, y)
+
+    def heading(x, y, text):
+        return put(tk.Label(canvas, text=text, fg=TEXT, bg=SURFACE, font=(FONT, 13, "bold")), x, y)
 
     # Header
-    header = tk.Frame(root, bg=BG)
-    header.pack(fill="x", padx=18, pady=(14, 10))
+    round_rect(canvas, 24, 28, 30, 62, 3, fill=ACCENT, outline="")
+    canvas.create_text(42, 30, text="TAPO RACE LED", anchor="w", fill=TEXT, font=(display_font, 22, "bold"))
+    canvas.create_text(42, 55, text="Tapo L900  ·  live race flags", anchor="w", fill=MUTED, font=(FONT, 9))
+    canvas.create_line(24, 86, 856, 86, fill=BORDER)
 
-    brand = tk.Frame(header, bg=BG)
-    brand.pack(side="left")
-    tk.Label(brand, text="TAPO RACE LED", font=(display_font, 17, "bold"), bg=BG, fg=TEXT).pack(anchor="w")
-    tk.Label(brand, text="Tapo L900 · live race flags", font=(FONT, 9), bg=BG, fg=MUTED).pack(anchor="w", pady=(2, 0))
+    round_rect(canvas, 726, 28, 856, 62, 17, fill=SURFACE, outline=BORDER)
+    conn_dot = canvas.create_oval(744, 41, 754, 51, fill=AMBER, outline="")
+    conn_text = canvas.create_text(762, 46, text="Connecting", anchor="w", fill=TEXT, font=(FONT, 9, "bold"))
 
     status_var = tk.StringVar(value="Starting...")
-    conn_var = tk.StringVar(value="● Connecting")
-    conn_pill = tk.Label(header, textvariable=conn_var, font=(FONT, 9, "bold"), bg=SURFACE, fg=AMBER, padx=12, pady=7)
-    conn_pill.pack(side="right", pady=(6, 0))
+    mode_stat_var = tk.StringVar(value="MANUAL")
+    flag_stat_var = tk.StringVar(value="none")
+    pit_stat_var = tk.StringVar(value="OFF")
+    bright_stat_var = tk.StringVar(value=f"{int(args.brightness or 100)}%")
 
-    # Game / telemetry selector (segmented control)
-    game = make_card()
-    card_title(game, "GAME").pack(anchor="w")
-    tk.Label(game, text="Telemetry source", font=(FONT, 13, "bold"), bg=SURFACE, fg=TEXT).pack(anchor="w", pady=(2, 8))
+    # ------------------------------------------------------------------
+    # Game card
+    # ------------------------------------------------------------------
+    caption(44, 116, "GAME")
+    heading(44, 134, "Telemetry source")
 
     initial_mode = str(args.mode).lower()
     if initial_mode not in ("f1", "acc", "manual"):
         initial_mode = "manual"
     holder["desired_mode"] = initial_mode
+    mode_stat_var.set(initial_mode.upper())
 
     mode_hints = {
-        "f1": "F1 UDP telemetry  -  port 20777",
-        "acc": "ACC shared memory  -  same PC as the game",
-        "manual": "No telemetry  -  control everything from this window",
+        "f1": "F1 UDP telemetry on port 20777",
+        "acc": "ACC shared memory on this PC",
+        "manual": "No telemetry - control everything manually",
     }
     mode_hint_var = tk.StringVar(value=mode_hints[initial_mode])
 
-    segment_row = tk.Frame(game, bg=SURFACE)
-    segment_row.pack(fill="x")
-
-    game_modes = [("f1", "F1"), ("acc", "ACC"), ("manual", "Manual")]
-    segment_buttons = {}
-
-    def paint_segments(active):
-        for key, btn in segment_buttons.items():
-            if key == active:
-                btn.configure(bg=ACCENT, fg="#ffffff", activebackground=ACCENT_HOVER, activeforeground="#ffffff")
-            else:
-                btn.configure(bg=SURFACE_2, fg=TEXT, activebackground=BORDER, activeforeground=TEXT)
+    mode_buttons = {}
+    game_modes = [
+        ("f1", "F1  ·  UDP telemetry"),
+        ("acc", "ACC  ·  Shared memory"),
+        ("manual", "Manual  ·  No telemetry"),
+    ]
 
     def on_mode_change(desired):
         if desired not in ("f1", "acc", "manual"):
             desired = "manual"
         holder["desired_mode"] = desired
-        paint_segments(desired)
+        for k, b in mode_buttons.items():
+            b.set_selected(k == desired)
         mode_hint_var.set(mode_hints[desired])
         status_var.set(f"Switching to {desired.upper()}...")
 
-    for key, label in game_modes:
-        b = tk.Button(
-            segment_row,
-            text=label,
-            command=lambda k=key: on_mode_change(k),
-            bg=SURFACE_2,
-            fg=TEXT,
-            activebackground=BORDER,
-            activeforeground=TEXT,
-            relief="flat",
-            bd=0,
-            highlightthickness=0,
-            cursor="hand2",
-            font=(FONT, 10, "bold"),
-            padx=10,
-            pady=10,
+    for idx, (key, text) in enumerate(game_modes):
+        b = Pill(
+            canvas, text, lambda k=key: on_mode_change(k),
+            width=212, height=44, radius=13,
+            fill=SURFACE_2, text_color=TEXT, hover_fill=SURFACE_HOVER,
+            selected_fill=ACCENT, selected_text="#ffffff", selected_hover_fill=ACCENT_HOVER,
+            font=(FONT, 10, "bold"), anchor="w", padx=16,
         )
-        b.pack(side="left", expand=True, fill="x", padx=(0 if key == "f1" else 6, 0))
-        segment_buttons[key] = b
+        b.place(x=42, y=172 + idx * 52)
+        mode_buttons[key] = b
+    for k, b in mode_buttons.items():
+        b.set_selected(k == initial_mode)
 
-    paint_segments(initial_mode)
+    put(tk.Label(canvas, textvariable=mode_hint_var, fg=MUTED, bg=SURFACE, font=(FONT, 9),
+                 justify="left", wraplength=196), 44, 336)
 
-    tk.Label(game, textvariable=mode_hint_var, font=(FONT, 9), bg=SURFACE, fg=MUTED).pack(anchor="w", pady=(8, 0))
+    # ------------------------------------------------------------------
+    # Status card
+    # ------------------------------------------------------------------
+    caption(44, 412, "STATUS")
+    caption(44, 436, "GAME")
+    put(tk.Label(canvas, textvariable=mode_stat_var, fg=ACCENT, bg=SURFACE, font=(FONT, 13, "bold")), 44, 450)
+    caption(44, 488, "FLAG")
+    put(tk.Label(canvas, textvariable=flag_stat_var, fg=TEXT, bg=SURFACE, font=(FONT, 13, "bold")), 44, 502)
+    caption(44, 540, "PIT LIMITER")
+    pit_stat_label = put(tk.Label(canvas, textvariable=pit_stat_var, fg=MUTED, bg=SURFACE, font=(FONT, 13, "bold")), 44, 554)
+    caption(44, 592, "BRIGHTNESS")
+    put(tk.Label(canvas, textvariable=bright_stat_var, fg=TEXT, bg=SURFACE, font=(FONT, 13, "bold")), 44, 606)
 
-    # Brightness
-    bright = make_card()
-    bright_row = tk.Frame(bright, bg=SURFACE)
-    bright_row.pack(fill="x")
-    tk.Label(bright_row, text="Brightness", font=(FONT, 11, "bold"), bg=SURFACE, fg=TEXT).pack(side="left")
-    brightness_var = tk.DoubleVar(value=float(args.brightness or 100))
-    brightness_label = tk.Label(bright_row, text=f"{int(brightness_var.get())}%", font=(FONT, 11, "bold"), bg=SURFACE, fg=ACCENT)
-    brightness_label.pack(side="right")
+    # ------------------------------------------------------------------
+    # Brightness card
+    # ------------------------------------------------------------------
+    caption(308, 114, "BRIGHTNESS")
+    initial_brightness = int(args.brightness or 100)
+    brightness_pct = tk.Label(canvas, text=f"{initial_brightness}%", fg=ACCENT, bg=SURFACE, font=(FONT, 14, "bold"))
+    brightness_pct.place(x=836, y=126, anchor="e")
 
-    def on_brightness(val):
-        v = int(float(val))
-        brightness_label.config(text=f"{v}%")
+    def on_brightness(v):
+        v = max(1, min(100, int(v)))
+        brightness_pct.config(text=f"{v}%")
         led = holder.get("led")
         if led:
             led.set_master_brightness(v)
 
-    brightness_slider = ttk.Scale(bright, from_=1, to=100, orient="horizontal", variable=brightness_var, command=on_brightness)
-    brightness_slider.pack(fill="x", pady=(8, 2))
+    brightness_slider = ModernSlider(canvas, width=540, height=36, value=initial_brightness, command=on_brightness)
+    brightness_slider.place(x=302, y=150)
 
-    # Live status
-    stat = make_card()
-    card_title(stat, "STATUS").pack(anchor="w")
-    status_label = tk.Label(stat, textvariable=status_var, font=(FONT, 10), bg=SURFACE, fg=ACCENT, wraplength=560, justify="left")
-    status_label.pack(anchor="w", pady=(4, 0))
-
-    # Manual color
-    color_card = make_card()
-    card_title(color_card, "MANUAL COLOR").pack(anchor="w")
-    tk.Label(color_card, text="Pick a color for the strip", font=(FONT, 13, "bold"), bg=SURFACE, fg=TEXT).pack(anchor="w", pady=(2, 8))
+    # ------------------------------------------------------------------
+    # Manual color card
+    # ------------------------------------------------------------------
+    caption(308, 226, "MANUAL COLOR")
 
     def apply_manual_color(h, s, b):
         r = holder.get("renderer")
@@ -1953,7 +2090,7 @@ def run_gui(args):
             r.manual_override = (h, s, b)
             if led:
                 led._last_color = None
-            status_var.set(f"Manual color applied · H {h}° S {s}% B {b}%")
+            status_var.set(f"Manual color applied  ·  H {h}°  S {s}%  B {b}%")
 
     def pick_color():
         chosen = colorchooser.askcolor(title="Pick LED color")
@@ -1981,39 +2118,29 @@ def run_gui(args):
         ("Purple", 280, 100, 100, "#a855f7"),
         ("White", 0, 1, 100, "#e5e7eb"),
     ]
-    swatch_grid = tk.Frame(color_card, bg=SURFACE)
-    swatch_grid.pack(fill="x", pady=(4, 10))
-    for idx, (name, h, s, b, hex_color) in enumerate(swatches):
-        text_fg = "#0b0e14" if name in ("Green", "Yellow", "Cyan", "Orange", "White") else "#ffffff"
-        btn = tk.Button(
-            swatch_grid,
-            text=name,
-            bg=hex_color,
-            fg=text_fg,
-            activebackground=hex_color,
-            activeforeground=text_fg,
-            relief="flat",
-            bd=0,
-            highlightthickness=0,
-            cursor="hand2",
-            font=(FONT, 9, "bold"),
-            padx=8,
-            pady=8,
-            command=lambda h=h, s=s, b=b: apply_manual_color(h, s, b),
-        )
-        btn.grid(row=idx // 4, column=idx % 4, padx=(0 if idx % 4 == 0 else 6, 0), pady=3, sticky="we")
-    for c in range(4):
-        swatch_grid.columnconfigure(c, weight=1)
+    for i, (name, h, s, b, hex_color) in enumerate(swatches):
+        sw = Swatch(canvas, name, hex_color, lambda h=h, s=s, b=b: apply_manual_color(h, s, b))
+        sw.place(x=304 + i * 66, y=246)
 
-    color_actions = tk.Frame(color_card, bg=SURFACE)
-    color_actions.pack(fill="x")
-    action_button(color_actions, "Pick Color...", pick_color).pack(side="left")
-    action_button(color_actions, "Auto Race Mode", back_to_auto, bg=ACCENT, fg="#ffffff", hover=ACCENT_HOVER).pack(side="left", padx=(8, 0))
+    pick_btn = Pill(
+        canvas, "Pick Color...", pick_color, width=150, height=40, radius=12,
+        fill=SURFACE_2, text_color=TEXT, hover_fill=SURFACE_HOVER,
+        font=(FONT, 10, "bold"), anchor="center",
+    )
+    pick_btn.place(x=306, y=330)
+    auto_btn = Pill(
+        canvas, "Auto Race Mode", back_to_auto, width=176, height=40, radius=12,
+        fill=ACCENT, text_color="#ffffff", hover_fill=ACCENT_HOVER,
+        font=(FONT, 10, "bold"), anchor="center",
+    )
+    auto_btn.place(x=466, y=330)
 
-    # Race flags
-    flag_card = make_card()
-    card_title(flag_card, "RACE FLAGS").pack(anchor="w")
-    tk.Label(flag_card, text="Manual override", font=(FONT, 13, "bold"), bg=SURFACE, fg=TEXT).pack(anchor="w", pady=(2, 8))
+    # ------------------------------------------------------------------
+    # Race flags card
+    # ------------------------------------------------------------------
+    caption(308, 420, "RACE FLAGS")
+
+    flag_buttons = {}
 
     def set_flag(flag_name):
         r = holder.get("renderer")
@@ -2026,6 +2153,18 @@ def run_gui(args):
         r.update_state(st)
         status_var.set(f"Flag set to {flag_name}")
 
+    pit_toggle = None
+    pit_state_label = None
+
+    def update_pit_visual(on):
+        on = bool(on)
+        if pit_toggle is not None:
+            pit_toggle.set_state(on)
+        if pit_state_label is not None:
+            pit_state_label.config(text="ON" if on else "OFF", fg=GREEN if on else MUTED)
+        pit_stat_var.set("ON" if on else "OFF")
+        pit_stat_label.config(fg=GREEN if on else MUTED)
+
     def toggle_pit():
         r = holder.get("renderer")
         if not r:
@@ -2035,65 +2174,75 @@ def run_gui(args):
         st.pit_limiter = not st.pit_limiter
         st.game_active = True
         r.update_state(st)
+        update_pit_visual(st.pit_limiter)
         status_var.set(f"Pit limiter {'ON' if st.pit_limiter else 'OFF'}")
 
-    flag_grid = tk.Frame(flag_card, bg=SURFACE)
-    flag_grid.pack(fill="x")
-
-    flag_buttons = [
-        ("Green", Flag.GREEN, "#22c55e"),
-        ("Yellow", Flag.YELLOW, "#eab308"),
-        ("Red", Flag.RED, "#ef4444"),
-        ("Blue", Flag.BLUE, "#3b82f6"),
-        ("Safety Car", Flag.SC, "#f59e0b"),
-        ("VSC", Flag.VSC, "#f97316"),
-        ("Checkered", Flag.CHECKERED, "#94a3b8"),
-        ("Clear", Flag.NONE, "#475569"),
+    flag_defs = [
+        # name, flag, normal fill/text, hover fill, selected fill/text
+        ("Green", Flag.GREEN, "#14261c", "#4ade80", "#1b3326", "#22c55e", "#06130b"),
+        ("Yellow", Flag.YELLOW, "#2a2410", "#facc15", "#3a3114", "#eab308", "#1a1400"),
+        ("Red", Flag.RED, "#2c1518", "#f87171", "#3d1c20", "#ef4444", "#ffffff"),
+        ("Blue", Flag.BLUE, "#14213a", "#60a5fa", "#1b2d4f", "#3b82f6", "#ffffff"),
+        ("Safety Car", Flag.SC, "#2b2111", "#fbbf24", "#3b2d17", "#f59e0b", "#1c1200"),
+        ("VSC", Flag.VSC, "#2c1e12", "#fb923c", "#3c2919", "#f97316", "#1f1000"),
+        ("Checkered", Flag.CHECKERED, "#1f2633", "#cbd5e1", "#2a3342", "#cbd5e1", "#0b0f17"),
+        ("Clear", Flag.NONE, "#1a2130", "#94a3b8", "#242e40", "#64748b", "#ffffff"),
     ]
-    for idx, (name, flag_name, hex_color) in enumerate(flag_buttons):
-        text_fg = "#0b0e14" if name in ("Green", "Yellow", "Checkered") else "#ffffff"
-        btn = tk.Button(
-            flag_grid,
-            text=name,
-            bg=hex_color,
-            fg=text_fg,
-            activebackground=hex_color,
-            activeforeground=text_fg,
-            relief="flat",
-            bd=0,
-            highlightthickness=0,
-            cursor="hand2",
-            font=(FONT, 9, "bold"),
-            padx=8,
-            pady=8,
-            command=lambda f=flag_name: set_flag(f),
+    for i, (name, flag_val, nfill, ntext, hfill, sfill, stext) in enumerate(flag_defs):
+        b = Pill(
+            canvas, name, (lambda fv=flag_val: set_flag(fv)),
+            width=127, height=42, radius=12,
+            fill=nfill, text_color=ntext, hover_fill=hfill, hover_text=ntext,
+            selected_fill=sfill, selected_text=stext, selected_hover_fill=sfill,
+            font=(FONT, 10, "bold"), anchor="center",
         )
-        btn.grid(row=idx // 4, column=idx % 4, padx=(0 if idx % 4 == 0 else 6, 0), pady=3, sticky="we")
-    for c in range(4):
-        flag_grid.columnconfigure(c, weight=1)
+        b.place(x=306 + (i % 4) * 135, y=444 + (i // 4) * 50)
+        flag_buttons[flag_val] = b
 
-    action_button(flag_card, "Toggle Pit Limiter", toggle_pit, bg="#0e7490", fg="#ffffff", hover="#0891b2").pack(fill="x", pady=(8, 0))
+    put(tk.Label(canvas, text="Pit limiter", fg=TEXT, bg=SURFACE, font=(FONT, 11, "bold")), 308, 560)
+    pit_toggle = Toggle(canvas, toggle_pit)
+    pit_toggle.place(x=414, y=558)
+    pit_state_label = put(tk.Label(canvas, text="OFF", fg=MUTED, bg=SURFACE, font=(FONT, 10, "bold")), 484, 562)
+    put(tk.Label(canvas, text="Tip: switch to Manual mode to use race flags freely.", fg=MUTED, bg=SURFACE,
+                 font=(FONT, 9)), 308, 604)
+
+    # ------------------------------------------------------------------
+    # Footer + refresh loop
+    # ------------------------------------------------------------------
+    put(tk.Label(canvas, textvariable=status_var, fg=MUTED, bg=BG, font=(FONT, 9)), 28, 666)
+    tk.Label(canvas, text="v0.2.2-beta", fg=MUTED, bg=BG, font=(FONT, 9)).place(x=852, y=666, anchor="ne")
 
     def refresh_status():
         r = holder.get("renderer")
         led = holder.get("led")
+
         if led is not None:
-            conn_var.set("● Connected")
-            conn_pill.config(fg=GREEN)
+            canvas.itemconfig(conn_dot, fill=GREEN)
+            canvas.itemconfig(conn_text, text="Connected")
         elif holder.get("stop") is not None:
-            conn_var.set("● Connecting")
-            conn_pill.config(fg=AMBER)
+            canvas.itemconfig(conn_dot, fill=AMBER)
+            canvas.itemconfig(conn_text, text="Connecting")
         else:
-            conn_var.set("● Starting")
-            conn_pill.config(fg=AMBER)
+            canvas.itemconfig(conn_dot, fill=AMBER)
+            canvas.itemconfig(conn_text, text="Starting")
 
         if r and led:
             st = r.state
             current_mode = str(holder.get("mode", "manual")).upper()
-            mode_txt = "Manual color" if r.manual_override else f"Race mode · {current_mode}"
-            status_var.set(
-                f"{mode_txt}    |    Flag: {st.flag}    |    Pit limiter: {'ON' if st.pit_limiter else 'OFF'}    |    Brightness: {led.master_brightness}%"
-            )
+            mode_stat_var.set(current_mode)
+            flag_stat_var.set(st.flag)
+            update_pit_visual(st.pit_limiter)
+            bright_now = int(led.master_brightness)
+            bright_stat_var.set(f"{bright_now}%")
+            brightness_pct.config(text=f"{bright_now}%")
+            if abs(brightness_slider._value - bright_now) > 0.5:
+                brightness_slider.set_value(bright_now)
+            active_flag = None if r.manual_override is not None else st.flag
+            for fv, btn in flag_buttons.items():
+                btn.set_selected(active_flag is not None and fv == active_flag)
+            if r.manual_override is not None:
+                status_var.set("Manual color active  ·  click Auto Race Mode to return")
+
         root.after(1000, refresh_status)
 
     def on_close():
