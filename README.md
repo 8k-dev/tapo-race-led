@@ -20,10 +20,11 @@ In the app window, use the **Telemetry source** selector (F1 / ACC / AC / iRacin
 
 ## Install on Windows (recommended)
 
-Download **`TapoRaceLED-Setup-0.2.3-beta.exe`** from the [latest release](https://github.com/8k-dev/tapo-race-led/releases) and run it.
+Download **`TapoRaceLED-Setup-0.2.4-beta.exe`** from the [latest release](https://github.com/8k-dev/tapo-race-led/releases) and run it.
 
 - Per-user install (no admin required), with Start Menu shortcut and optional desktop shortcut.
 - The installer asks for your Tapo email, password, L900 IP, and brightness, then writes `config.json` next to the app.
+- You can also connect later from inside the app: click the **connection badge** in the top-right corner (**Not connected** / **Connected**), enter your Tapo email, password, and the L900's IP, and press **Connect**. Tick "Save to config.json" to remember them for the next launch. The connection status updates live, and you can switch to a different strip at any time without restarting.
 - Uninstall from Windows Settings > Apps like any normal application.
 
 ## 1) Setup (from source)
@@ -35,6 +36,7 @@ pip install -r requirements.txt
 ```
 
 ### Configure your Tapo device
+You can skip editing files: just run the app and click the connection badge in the top-right corner to enter your Tapo details. To configure it up front instead:
 1. Copy `config.example.json` to `config.json`
 2. Fill in:
    - `tapo_email` / `tapo_password`: your TP-Link Tapo account (the one used in the Tapo app)

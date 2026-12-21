@@ -55,6 +55,27 @@ def load_config() -> dict:
         return json.load(f)
 
 
+def save_device_config(email: str, password: str, ip: str, brightness: int) -> None:
+    """Persist direct-Tapo connection settings entered in the GUI."""
+    data: dict = {}
+    if CONFIG_PATH.exists():
+        try:
+            with open(CONFIG_PATH, "r", encoding="utf-8-sig") as f:
+                loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    data.update(loaded)
+        except Exception:
+            data = {}
+    data["backend"] = "tapo"
+    data["tapo_email"] = email
+    data["tapo_password"] = password
+    data["tapo_device_ip"] = ip
+    data["brightness"] = max(1, min(100, int(brightness)))
+    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    print(f"[CONFIG] Saved Tapo connection settings to {CONFIG_PATH}")
+
+
 # -----------------------------
 # Race state model
 # -----------------------------
@@ -108,6 +129,7 @@ class TapoLED:
         self.rest_device = rest_device
         self.master_brightness = max(1, min(100, int(brightness)))
         self.device = None
+        self.enabled = True  # False for placeholder LEDs used before the strip is connected
         self._last_color: Optional[tuple[int, int, int]] = None  # (hue, sat, brightness)
         self._last_on: Optional[bool] = None
 
@@ -145,6 +167,7 @@ class TapoLED:
         return await loop.run_in_executor(None, lambda: self._rest_get(path, params))
 
     async def connect(self):
+        self.enabled = True
         if self.dry_run:
             print("[LED] Dry-run mode: not connecting to device.")
             return
@@ -182,7 +205,7 @@ class TapoLED:
         self._last_on = True
 
     async def ensure_on(self):
-        if self.dry_run:
+        if not self.enabled or self.dry_run:
             return
         if self._last_on is True:
             return
@@ -197,6 +220,8 @@ class TapoLED:
 
     async def set_hsb(self, hue: int, saturation: int, brightness: int):
         """Set color. hue 0-360, saturation 1-100, brightness 1-100."""
+        if not self.enabled:
+            return
         # clamp
         hue = max(0, min(360, int(hue)))
         saturation = max(1, min(100, int(saturation)))
@@ -244,6 +269,8 @@ class TapoLED:
             self._last_color = None
 
     async def off(self):
+        if not self.enabled:
+            return
         if self.dry_run:
             print("[LED] -> OFF")
             self._last_on = False
@@ -2209,21 +2236,47 @@ def run_gui(args):
     from tkinter import colorchooser
 
     # Shared state
-    holder = {"led": None, "renderer": None, "stop": None}
+    holder = {
+        "led": None,
+        "renderer": None,
+        "stop": None,
+        "loop": None,
+        "connecting": False,
+        "connected": False,
+        "conn_message": "Starting...",
+        "conn_detail": "",
+        "brightness": int(args.brightness or 100),
+        "mode": _normalize_mode(args.mode),
+        "desired_mode": _normalize_mode(args.mode),
+        "config": {},
+        "_dialog": None,
+    }
+
+    def request_connect(email_v: str, password_v: str, ip_v: str, save_v: bool):
+        loop = holder.get("loop")
+        fn = holder.get("connect_fn")
+        if loop is None or fn is None or not loop.is_running():
+            return None
+        try:
+            return asyncio.run_coroutine_threadsafe(fn(email_v, password_v, ip_v, save_v), loop)
+        except Exception as e:
+            print(f"[GUI] Could not schedule connect: {e}")
+            return None
 
     def start_controller():
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
+        holder["loop"] = loop
 
         async def runner():
-            # build config like async_main
+            # build config like async_main, but never exit: the GUI can connect later
             cfg = {}
             if CONFIG_PATH.exists():
                 try:
                     cfg.update(load_config())
-                except Exception:
-                    if not args.dry_run:
-                        raise
+                except Exception as e:
+                    print(f"[CONFIG] Warning: could not load config: {e}")
+            holder["config"] = cfg
             rest_defaults = _load_tapo_rest_config(cfg)
             backend = args.backend or cfg.get("backend") or "tapo"
             rest_url = args.rest_url or cfg.get("tapo_rest_url") or os.environ.get("TAPO_REST_URL", "http://localhost:8000")
@@ -2233,26 +2286,98 @@ def run_gui(args):
             password = args.password or cfg.get("tapo_password") or os.environ.get("TAPO_PASSWORD", "")
             ip = args.ip or cfg.get("tapo_device_ip") or os.environ.get("TAPO_DEVICE_IP", "")
             brightness = int(args.brightness if args.brightness is not None else cfg.get("brightness", 100))
-
-            if not args.dry_run:
-                if backend == "tapo-rest":
-                    if not rest_api_key or not rest_device:
-                        print("[ERROR] Missing tapo-rest settings (api key / device name).")
-                        return
-                else:
-                    if not email or not password or not ip:
-                        print("[ERROR] Missing Tapo credentials/device IP for direct tapo backend.")
-                        return
+            holder["brightness"] = brightness
 
             led = TapoLED(email=email, password=password, ip=ip, dry_run=args.dry_run,
                           backend=backend, rest_url=rest_url, rest_api_key=rest_api_key,
                           rest_device=rest_device, brightness=brightness)
-            await led.connect()
+            holder["led"] = led
+            led.enabled = bool(args.dry_run)
             renderer = RaceLEDRenderer(led, hz=10.0)
             stop_event = asyncio.Event()
-            holder["led"] = led
             holder["renderer"] = renderer
             holder["stop"] = stop_event
+            holder["conn_message"] = "Connecting..."
+
+            connect_lock = asyncio.Lock()
+
+            async def connect_led(new_led: TapoLED) -> bool:
+                was_connected = bool(holder.get("connected"))
+                holder["connecting"] = True
+                holder["conn_message"] = "Connecting..."
+                try:
+                    await asyncio.wait_for(new_led.connect(), timeout=30.0)
+                except asyncio.TimeoutError:
+                    holder["connecting"] = False
+                    holder["connected"] = was_connected
+                    holder["conn_message"] = "Connection timed out"
+                    print("[LED] Connection timed out")
+                    return False
+                except (Exception, SystemExit) as e:
+                    holder["connecting"] = False
+                    holder["connected"] = was_connected
+                    holder["conn_message"] = f"Connection failed: {e}"
+                    print(f"[LED] Connection failed: {e}")
+                    return False
+
+                new_led.set_master_brightness(holder.get("brightness", new_led.master_brightness))
+                new_led._last_color = None
+                renderer.led = new_led
+                holder["led"] = new_led
+                holder["connected"] = True
+                holder["connecting"] = False
+                holder["conn_message"] = "Connected"
+                if new_led.backend == "tapo-rest":
+                    holder["conn_detail"] = new_led.rest_device
+                else:
+                    holder["conn_detail"] = new_led.ip
+                return True
+
+            async def connect_with_credentials(email_v: str, password_v: str, ip_v: str, save_v: bool) -> bool:
+                if args.dry_run:
+                    holder["conn_message"] = "Dry-run mode: not connecting to device"
+                    return False
+                async with connect_lock:
+                    new_led = TapoLED(
+                        email=email_v, password=password_v, ip=ip_v, dry_run=False,
+                        backend="tapo", brightness=holder.get("brightness", brightness),
+                    )
+                    ok = await connect_led(new_led)
+                    if ok and save_v:
+                        try:
+                            save_device_config(email_v, password_v, ip_v, holder.get("brightness", brightness))
+                            cfg.update({
+                                "backend": "tapo", "tapo_email": email_v,
+                                "tapo_password": password_v, "tapo_device_ip": ip_v,
+                                "brightness": int(holder.get("brightness", brightness)),
+                            })
+                            holder["conn_detail"] = f"{ip_v} · saved"
+                        except Exception as e:
+                            print(f"[CONFIG] Warning: could not save config: {e}")
+                            holder["conn_message"] = f"Connected, but saving config failed: {e}"
+                    return ok
+
+            holder["connect_fn"] = connect_with_credentials
+
+            async def auto_connect():
+                if args.dry_run:
+                    async with connect_lock:
+                        await connect_led(led)
+                    return
+                if backend == "tapo-rest":
+                    if not rest_api_key or not rest_device:
+                        holder["conn_message"] = "Not connected"
+                        holder["conn_detail"] = "Click to configure"
+                        print("[LED] Not connected: tapo-rest settings missing (use the connection badge in the app).")
+                        return
+                else:
+                    if not email or not password or not ip:
+                        holder["conn_message"] = "Not connected"
+                        holder["conn_detail"] = "Click to configure"
+                        print("[LED] Not connected: missing Tapo email/password/IP (click the connection badge in the app).")
+                        return
+                async with connect_lock:
+                    await connect_led(led)
 
             initial_mode = _normalize_mode(args.mode)
             holder["mode"] = initial_mode
@@ -2260,6 +2385,7 @@ def run_gui(args):
 
             base_tasks = []
             base_tasks.append(asyncio.create_task(renderer.run(stop_event), name="renderer"))
+            base_tasks.append(asyncio.create_task(auto_connect(), name="auto-connect"))
             if args.web_port and args.web_port > 0:
                 base_tasks.append(asyncio.create_task(start_web_ui(led, renderer, lambda: holder.get("mode", initial_mode), args.web_port, stop_event), name="webui"))
 
@@ -2627,9 +2753,15 @@ def run_gui(args):
     canvas.create_text(42, 55, text="Tapo L900  ·  live race flags", anchor="w", fill=MUTED, font=(FONT, 9))
     canvas.create_line(24, 86, 856, 86, fill=BORDER)
 
-    round_rect(canvas, 726, 28, 856, 62, 17, fill=SURFACE, outline=BORDER)
-    conn_dot = canvas.create_oval(744, 41, 754, 51, fill=AMBER, outline="")
-    conn_text = canvas.create_text(762, 46, text="Connecting", anchor="w", fill=TEXT, font=(FONT, 9, "bold"))
+    conn_bg = round_rect(canvas, 690, 28, 856, 62, 17, fill=SURFACE, outline=BORDER)
+    conn_dot = canvas.create_oval(706, 41, 716, 51, fill=AMBER, outline="")
+    conn_text = canvas.create_text(724, 46, text="Connecting", anchor="w", fill=TEXT, font=(FONT, 9, "bold"))
+    conn_chevron = canvas.create_text(846, 45, text="›", anchor="e", fill=MUTED, font=(FONT, 12, "bold"))
+    for item in (conn_bg, conn_dot, conn_text, conn_chevron):
+        canvas.addtag_withtag("connpill", item)
+    canvas.tag_bind("connpill", "<Button-1>", lambda _e: open_connect_dialog())
+    canvas.tag_bind("connpill", "<Enter>", lambda _e: canvas.configure(cursor="hand2"))
+    canvas.tag_bind("connpill", "<Leave>", lambda _e: canvas.configure(cursor=""))
 
     status_var = tk.StringVar(value="Starting...")
     mode_stat_var = tk.StringVar(value="MANUAL")
@@ -2725,6 +2857,7 @@ def run_gui(args):
     def on_brightness(v):
         v = max(1, min(100, int(v)))
         brightness_pct.config(text=f"{v}%")
+        holder["brightness"] = v
         led = holder.get("led")
         if led:
             led.set_master_brightness(v)
@@ -2861,24 +2994,227 @@ def run_gui(args):
                  font=(FONT, 9)), 308, 604)
 
     # ------------------------------------------------------------------
+    # Connection dialog (opened from the header connection badge)
+    # ------------------------------------------------------------------
+    def _apply_dark_titlebar(win):
+        try:
+            import ctypes
+            win.update_idletasks()
+            hwnd = ctypes.windll.user32.GetParent(win.winfo_id()) or win.winfo_id()
+            enabled = ctypes.c_int(1)
+            for attr in (20, 19):
+                if ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(enabled), ctypes.sizeof(enabled)) == 0:
+                    break
+            try:
+                corner = ctypes.c_int(2)
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(corner), ctypes.sizeof(corner))
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    def open_connect_dialog():
+        existing = holder.get("_dialog")
+        if existing is not None:
+            try:
+                if existing.winfo_exists():
+                    existing.deiconify()
+                    existing.lift()
+                    existing.focus_force()
+                    return
+            except Exception:
+                pass
+            holder["_dialog"] = None
+
+        cfg = holder.get("config") or {}
+        prefill_email = args.email or cfg.get("tapo_email") or os.environ.get("TAPO_EMAIL", "")
+        prefill_password = args.password or cfg.get("tapo_password") or os.environ.get("TAPO_PASSWORD", "")
+        prefill_ip = args.ip or cfg.get("tapo_device_ip") or os.environ.get("TAPO_DEVICE_IP", "")
+
+        top = tk.Toplevel(root)
+        holder["_dialog"] = top
+        top.title("Connect Tapo L900")
+        top.configure(bg=BG)
+        top.resizable(False, False)
+        top.transient(root)
+        dw, dh = 440, 412
+        try:
+            root.update_idletasks()
+            px = root.winfo_rootx() + (root.winfo_width() - dw) // 2
+            py = root.winfo_rooty() + (root.winfo_height() - dh) // 2
+            top.geometry(f"{dw}x{dh}+{max(0, px)}+{max(0, py)}")
+        except Exception:
+            top.geometry(f"{dw}x{dh}")
+        _apply_dark_titlebar(top)
+
+        card_cv = tk.Canvas(top, width=dw, height=dh, bg=BG, highlightthickness=0, bd=0)
+        card_cv.pack(fill="both", expand=True)
+        round_rect(card_cv, 12, 12, dw - 12, dh - 12, 18, fill=SURFACE, outline=BORDER)
+        round_rect(card_cv, 32, 34, 38, 62, 3, fill=ACCENT, outline="")
+        card_cv.create_text(48, 34, text="Connect your Tapo strip", anchor="w", fill=TEXT, font=(FONT, 15, "bold"))
+        card_cv.create_text(48, 62, text="Enter the TP-Link account and the L900's local IP address.", anchor="w", fill=MUTED, font=(FONT, 9))
+
+        def field_label(y, text):
+            lab = tk.Label(card_cv, text=text, fg=MUTED, bg=SURFACE, font=(FONT, 8, "bold"))
+            lab.place(x=34, y=y)
+
+        def make_entry(y, value, show=None):
+            e = tk.Entry(
+                card_cv, bg=SURFACE_2, fg=TEXT, insertbackground=TEXT, relief="flat",
+                highlightthickness=1, highlightbackground=BORDER, highlightcolor=ACCENT,
+                font=(FONT, 10), show=show or "",
+            )
+            e.place(x=34, y=y, width=dw - 68, height=32)
+            if value:
+                e.insert(0, value)
+            return e
+
+        field_label(88, "TAPO EMAIL")
+        email_e = make_entry(104, prefill_email)
+        field_label(146, "TAPO PASSWORD")
+        pw_e = make_entry(162, prefill_password, show="•")
+        field_label(204, "DEVICE IP ADDRESS")
+        ip_e = make_entry(220, prefill_ip)
+        ip_hint = tk.Label(card_cv, text="Find it in the Tapo app: Device Settings > Device Info.", fg=MUTED,
+                           bg=SURFACE, font=(FONT, 8))
+        ip_hint.place(x=34, y=256)
+
+        save_var = tk.BooleanVar(value=True)
+        save_cb = tk.Checkbutton(
+            card_cv, text="Save to config.json on this PC (plain text)", variable=save_var,
+            bg=SURFACE, fg=TEXT, activebackground=SURFACE, activeforeground=TEXT,
+            selectcolor=SURFACE_2, highlightthickness=0, bd=0, font=(FONT, 9),
+            cursor="hand2",
+        )
+        save_cb.place(x=30, y=280)
+
+        dlg_status = tk.Label(card_cv, text="", fg=MUTED, bg=SURFACE, font=(FONT, 9),
+                              justify="left", wraplength=dw - 72, anchor="w")
+        dlg_status.place(x=34, y=310)
+
+        def close_dialog():
+            holder["_dialog"] = None
+            try:
+                top.destroy()
+            except Exception:
+                pass
+
+        connect_btn = tk.Button(
+            card_cv, text="Connect", bg=ACCENT, fg="#ffffff", activebackground=ACCENT_HOVER,
+            activeforeground="#ffffff", relief="flat", bd=0, highlightthickness=0,
+            font=(FONT, 10, "bold"), cursor="hand2", padx=18, pady=8,
+        )
+        connect_btn.place(x=34, y=346, width=120, height=36)
+        cancel_btn = tk.Button(
+            card_cv, text="Close", command=close_dialog, bg=SURFACE_2, fg=TEXT,
+            activebackground=SURFACE_HOVER, activeforeground=TEXT, relief="flat", bd=0,
+            highlightthickness=0, font=(FONT, 10, "bold"), cursor="hand2", padx=18, pady=8,
+        )
+        cancel_btn.place(x=162, y=346, width=90, height=36)
+
+        def submit(_e=None):
+            em = email_e.get().strip()
+            pw = pw_e.get()
+            ip_v = ip_e.get().strip()
+            if not em or not pw or not ip_v:
+                dlg_status.config(text="Enter your Tapo email, password, and the strip's IP address.", fg="#f87171")
+                return
+            if args.dry_run:
+                dlg_status.config(text="Running in dry-run mode; device connection is disabled.", fg=AMBER)
+                return
+            fut = request_connect(em, pw, ip_v, bool(save_var.get()))
+            if fut is None:
+                dlg_status.config(text="Controller is still starting, try again in a moment.", fg=AMBER)
+                return
+            connect_btn.config(state="disabled", text="Connecting...", bg=SURFACE_2, cursor="")
+            dlg_status.config(text=f"Connecting to {ip_v} ...", fg=MUTED)
+
+            def poll_result():
+                try:
+                    if not top.winfo_exists():
+                        return
+                except Exception:
+                    return
+                if fut.done():
+                    ok = False
+                    err = None
+                    try:
+                        ok = bool(fut.result())
+                    except Exception as e:
+                        err = str(e)
+                    if ok:
+                        detail = holder.get("conn_detail") or ip_v
+                        now_msg = holder.get("conn_message") or "Connected"
+                        connect_btn.config(state="disabled", text="Connected", bg=GREEN, cursor="")
+                        if now_msg.startswith("Connected, but"):
+                            dlg_status.config(text=now_msg, fg=AMBER)
+                            top.after(2200, close_dialog)
+                        else:
+                            dlg_status.config(text=f"Connected! {detail}", fg=GREEN)
+                            top.after(700, close_dialog)
+                    else:
+                        msg = err or holder.get("conn_message") or "Connection failed"
+                        if msg.startswith("Connected"):
+                            msg = "Connected, but saving config failed (check folder permissions)."
+                        dlg_status.config(text=msg, fg="#f87171")
+                        connect_btn.config(state="normal", text="Connect", bg=ACCENT, cursor="hand2")
+                    return
+                if not holder.get("connecting"):
+                    top.after(120, poll_result)
+                else:
+                    top.after(150, poll_result)
+
+            top.after(100, poll_result)
+
+        connect_btn.config(command=submit)
+        email_e.bind("<Return>", lambda _e: pw_e.focus_set())
+        pw_e.bind("<Return>", lambda _e: ip_e.focus_set())
+        ip_e.bind("<Return>", submit)
+        top.protocol("WM_DELETE_WINDOW", close_dialog)
+        top.after(80, lambda: (email_e.focus_set() if not prefill_email else (pw_e.focus_set() if not prefill_password else (ip_e.focus_set() if not prefill_ip else connect_btn.focus_set()))))
+
+    # ------------------------------------------------------------------
     # Footer + refresh loop
     # ------------------------------------------------------------------
     put(tk.Label(canvas, textvariable=status_var, fg=MUTED, bg=BG, font=(FONT, 9)), 28, 666)
-    tk.Label(canvas, text="v0.2.3-beta", fg=MUTED, bg=BG, font=(FONT, 9)).place(x=852, y=666, anchor="ne")
+    tk.Label(canvas, text="v0.2.4-beta", fg=MUTED, bg=BG, font=(FONT, 9)).place(x=852, y=666, anchor="ne")
 
     def refresh_status():
         r = holder.get("renderer")
         led = holder.get("led")
 
-        if led is not None:
-            canvas.itemconfig(conn_dot, fill=GREEN)
-            canvas.itemconfig(conn_text, text="Connected")
-        elif holder.get("stop") is not None:
+        connecting = bool(holder.get("connecting"))
+        connected = bool(holder.get("connected"))
+        stop = holder.get("stop")
+        if connecting:
             canvas.itemconfig(conn_dot, fill=AMBER)
             canvas.itemconfig(conn_text, text="Connecting")
+        elif connected:
+            canvas.itemconfig(conn_dot, fill=GREEN)
+            canvas.itemconfig(conn_text, text="Connected")
+        elif stop is not None:
+            canvas.itemconfig(conn_dot, fill="#ef4444")
+            canvas.itemconfig(conn_text, text="Not connected")
         else:
             canvas.itemconfig(conn_dot, fill=AMBER)
             canvas.itemconfig(conn_text, text="Starting")
+
+        conn_key = ("connecting" if connecting else "connected" if connected else "disconnected" if stop is not None else "starting", holder.get("conn_message"))
+        if holder.get("_last_conn_key") != conn_key:
+            holder["_last_conn_key"] = conn_key
+            if connecting:
+                status_var.set("Connecting to Tapo device...")
+            elif connected and not args.dry_run:
+                detail = holder.get("conn_detail")
+                status_var.set(f"Connected to Tapo device{f' at {detail}' if detail else ''}")
+            elif connected and args.dry_run:
+                status_var.set("Dry-run mode - LED output is simulated")
+            elif stop is not None:
+                msg = holder.get("conn_message") or "Not connected"
+                if msg == "Not connected":
+                    status_var.set("Not connected - click the connection badge to connect your Tapo strip")
+                else:
+                    status_var.set(msg)
 
         if r and led:
             st = r.state
