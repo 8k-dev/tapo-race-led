@@ -2075,6 +2075,51 @@ def _load_tapo_rest_config(cfg: dict) -> dict:
         return {}
 
 
+def _friendly_tapo_error(exc) -> str:
+    """Turn long tapo library exceptions into short, actionable GUI messages."""
+    raw = str(exc)
+    upper = raw.upper()
+    if "HASH_MISMATCH" in upper:
+        return (
+            "Login rejected (HASH_MISMATCH): the email or password does not match the "
+            "credentials stored on the strip. Both are case-sensitive - check the exact "
+            "email spelling/case and password. If they are correct, the strip may have "
+            "copied old credentials via TP-Link Simple Setup; factory reset it and re-add "
+            "it in the Tapo app using Bluetooth setup."
+        )
+    if "FORBIDDEN" in upper or "THIRD-PARTY" in upper:
+        return (
+            "Device refused local login. In the Tapo app open Me > Third-Party Services "
+            "and turn Third-Party Compatibility off (or toggle it off and back on), wait "
+            "a minute, then try again."
+        )
+    if "UNAUTHORIZED" in upper:
+        return (
+            "The device rejected the login. Check your Tapo email/password and that the "
+            "strip is set up in the Tapo app, then try again. (Unauthorized)"
+        )
+    if "TIMEOUT" in upper or "TIMED OUT" in upper:
+        return (
+            "Timed out reaching the device. Check that the IP address is correct and the "
+            "strip is powered on and connected to the same Wi-Fi network."
+        )
+    if "REFUSED" in upper or "UNREACHABLE" in upper or "NO ROUTE" in upper or "ERROR SENDING REQUEST" in upper:
+        return (
+            "Could not reach the device at that IP address. Make sure the strip is powered "
+            "on and on the same network, and check its IP in the Tapo app."
+        )
+    if "INVALID" in upper and ("IP" in upper or "HOST" in upper or "ADDRESS" in upper):
+        return (
+            "That IP address looks invalid. Check the L900's IP in the Tapo app "
+            "(Device Settings > Device Info)."
+        )
+    if "NOT INSTALLED" in upper or "NO MODULE" in upper:
+        return "The 'tapo' library is not available in this build."
+    if len(raw) > 300:
+        raw = raw[:297] + "..."
+    return f"Connection failed: {raw}"
+
+
 VALID_MODES = ("f1", "acc", "ac", "iracing", "ams2", "manual")
 
 
@@ -2310,13 +2355,13 @@ def run_gui(args):
                 except asyncio.TimeoutError:
                     holder["connecting"] = False
                     holder["connected"] = was_connected
-                    holder["conn_message"] = "Connection timed out"
+                    holder["conn_message"] = _friendly_tapo_error("Timeout")
                     print("[LED] Connection timed out")
                     return False
                 except (Exception, SystemExit) as e:
                     holder["connecting"] = False
                     holder["connected"] = was_connected
-                    holder["conn_message"] = f"Connection failed: {e}"
+                    holder["conn_message"] = _friendly_tapo_error(e)
                     print(f"[LED] Connection failed: {e}")
                     return False
 
@@ -3037,7 +3082,7 @@ def run_gui(args):
         top.configure(bg=BG)
         top.resizable(False, False)
         top.transient(root)
-        dw, dh = 440, 412
+        dw, dh = 460, 500
         try:
             root.update_idletasks()
             px = root.winfo_rootx() + (root.winfo_width() - dw) // 2
@@ -3089,8 +3134,8 @@ def run_gui(args):
         save_cb.place(x=30, y=280)
 
         dlg_status = tk.Label(card_cv, text="", fg=MUTED, bg=SURFACE, font=(FONT, 9),
-                              justify="left", wraplength=dw - 72, anchor="w")
-        dlg_status.place(x=34, y=310)
+                              justify="left", wraplength=dw - 68, anchor="nw")
+        dlg_status.place(x=34, y=312)
 
         def close_dialog():
             holder["_dialog"] = None
@@ -3099,18 +3144,19 @@ def run_gui(args):
             except Exception:
                 pass
 
+        btn_y = dh - 58
         connect_btn = tk.Button(
             card_cv, text="Connect", bg=ACCENT, fg="#ffffff", activebackground=ACCENT_HOVER,
             activeforeground="#ffffff", relief="flat", bd=0, highlightthickness=0,
             font=(FONT, 10, "bold"), cursor="hand2", padx=18, pady=8,
         )
-        connect_btn.place(x=34, y=346, width=120, height=36)
+        connect_btn.place(x=34, y=btn_y, width=120, height=36)
         cancel_btn = tk.Button(
             card_cv, text="Close", command=close_dialog, bg=SURFACE_2, fg=TEXT,
             activebackground=SURFACE_HOVER, activeforeground=TEXT, relief="flat", bd=0,
             highlightthickness=0, font=(FONT, 10, "bold"), cursor="hand2", padx=18, pady=8,
         )
-        cancel_btn.place(x=162, y=346, width=90, height=36)
+        cancel_btn.place(x=162, y=btn_y, width=90, height=36)
 
         def submit(_e=None):
             em = email_e.get().strip()
@@ -3177,7 +3223,7 @@ def run_gui(args):
     # Footer + refresh loop
     # ------------------------------------------------------------------
     put(tk.Label(canvas, textvariable=status_var, fg=MUTED, bg=BG, font=(FONT, 9)), 28, 666)
-    tk.Label(canvas, text="v0.2.4-beta", fg=MUTED, bg=BG, font=(FONT, 9)).place(x=852, y=666, anchor="ne")
+    tk.Label(canvas, text="v0.2.5-beta", fg=MUTED, bg=BG, font=(FONT, 9)).place(x=852, y=666, anchor="ne")
 
     def refresh_status():
         r = holder.get("renderer")

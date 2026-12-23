@@ -20,12 +20,17 @@ In the app window, use the **Telemetry source** selector (F1 / ACC / AC / iRacin
 
 ## Install on Windows (recommended)
 
-Download **`TapoRaceLED-Setup-0.2.4-beta.exe`** from the [latest release](https://github.com/8k-dev/tapo-race-led/releases) and run it.
+Download **`TapoRaceLED-Setup-0.2.5-beta.exe`** from the [latest release](https://github.com/8k-dev/tapo-race-led/releases) and run it.
 
 - Per-user install (no admin required), with Start Menu shortcut and optional desktop shortcut.
 - The installer asks for your Tapo email, password, L900 IP, and brightness, then writes `config.json` next to the app.
 - You can also connect later from inside the app: click the **connection badge** in the top-right corner (**Not connected** / **Connected**), enter your Tapo email, password, and the L900's IP, and press **Connect**. Tick "Save to config.json" to remember them for the next launch. The connection status updates live, and you can switch to a different strip at any time without restarting.
 - Uninstall from Windows Settings > Apps like any normal application.
+
+### Connection troubleshooting
+- **Login rejected (`HASH_MISMATCH`)**: the Tapo email or password does not match what the strip was set up with. Both are case-sensitive — check the exact email spelling/case and password. If they are correct, the strip may have copied old credentials via TP-Link Simple Setup (TSS); factory reset it, remove it from the Tapo app, and add it again using Bluetooth setup.
+- **Device refused local login (`FORBIDDEN`)**: in the Tapo app open **Me > Third-Party Services** and turn **Third-Party Compatibility** off (or toggle it off and on), wait a minute, then retry.
+- **Timed out / could not reach device**: verify the L900's IP in the Tapo app (**Device Settings > Device Info**), that the strip is powered on, and that it is on the same Wi-Fi network as this PC.
 
 ## 1) Setup (from source)
 
